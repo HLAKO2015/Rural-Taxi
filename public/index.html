@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rural Taxi: request a taxi</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Rural Taxi</h1>
+  <p>Request a taxi. Drivers see where you are.</p>
+</header>
+<main>
+  <section id="formView">
+    <label for="name">Your name</label>
+    <input id="name" autocomplete="name" maxlength="60">
+
+    <label for="phone">Phone number (optional)</label>
+    <input id="phone" type="tel" autocomplete="tel" maxlength="20">
+
+    <label for="people">How many people are travelling?</label>
+    <input id="people" type="number" min="1" max="15" value="1" inputmode="numeric">
+
+    <label for="dest">Where are you going? (optional)</label>
+    <input id="dest" maxlength="80">
+
+    <button id="locBtn" class="plain full" type="button">Use my location</button>
+    <p id="locMsg" class="note">Your location is only shown to taxi drivers.</p>
+
+    <button id="sendBtn" class="full" type="button">Request taxi</button>
+    <p id="err" class="error" role="alert"></p>
+  </section>
+
+  <section id="waitView" class="hidden">
+    <h2>Request sent</h2>
+    <p id="state" class="ok"></p>
+    <p class="note">Keep this page open. It updates by itself.</p>
+    <button id="cancelBtn" class="danger full" type="button">Cancel request</button>
+    <button id="newBtn" class="plain full hidden" type="button">Make a new request</button>
+  </section>
+</main>
+
+<script>
+var lat = null, lng = null, timer = null;
+var $ = function (id) { return document.getElementById(id); };
+
+function show(view) {
+  $('formView').classList.toggle('hidden', view !== 'form');
+  $('waitView').classList.toggle('hidden', view !== 'wait');
+}
+
+$('locBtn').onclick = function () {
+  $('locMsg').textContent = 'Finding you...';
+  if (!navigator.geolocation) { $('locMsg').textContent = 'This phone cannot share its location.'; return; }
+  navigator.geolocation.getCurrentPosition(function (pos) {
+    lat = pos.coords.latitude; lng = pos.coords.longitude;
+    $('locMsg').textContent = 'Location found (accurate to about ' + Math.round(pos.coords.accuracy) + ' m).';
+    $('locMsg').className = 'note ok';
+  }, function () {
+    $('locMsg').textContent = 'Could not get your location. Allow location access in your browser and try again.';
+  }, { enableHighAccuracy: true, timeout: 20000 });
+};
+
+$('sendBtn').onclick = function () {
+  $('err').textContent = '';
+  var body = new URLSearchParams({
+    name: $('name').value, phone: $('phone').value, people: $('people').value,
+    dest: $('dest').value, lat: lat, lng: lng
+  });
+  fetch('/api/request', { method: 'POST', body: body })
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (d.error) { $('err').textContent = d.error; return; }
+      sessionStorage.setItem('reqId', d.id);
+      watch(d.id);
+    })
+    .catch(function () { $('err').textContent = 'No connection. Try again when you have signal.'; });
+};
+
+function watch(id) {
+  show('wait');
+  $('cancelBtn').classList.remove('hidden');
+  $('newBtn').classList.add('hidden');
+  function poll() {
+    fetch('/api/status?id=' + id).then(function (r) { return r.json(); }).then(function (d) {
+      var s = d.status, msg = '';
+      if (s === 'waiting') {
+        msg = d.ahead === 0 ? 'You are first in line. Drivers can see you now.'
+                            : d.ahead + ' request(s) ahead of you. Drivers can see you now.';
+      } else if (s === 'picked_up') { msg = 'A driver has marked you as picked up. Safe travels.'; }
+      else if (s === 'cancelled') { msg = 'Request cancelled.'; }
+      else { msg = 'Request expired. Please send a new one.'; }
+      $('state').textContent = msg;
+      if (s !== 'waiting') { clearInterval(timer); $('cancelBtn').classList.add('hidden'); $('newBtn').classList.remove('hidden'); }
+    }).catch(function () { $('state').textContent = 'No signal. Trying again...'; });
+  }
+  poll();
+  clearInterval(timer);
+  timer = setInterval(poll, 10000);
+}
+
+$('cancelBtn').onclick = function () {
+  fetch('/api/cancel?id=' + sessionStorage.getItem('reqId'), { method: 'POST' });
+  $('state').textContent = 'Request cancelled.';
+  clearInterval(timer);
+  $('cancelBtn').classList.add('hidden'); $('newBtn').classList.remove('hidden');
+};
+
+$('newBtn').onclick = function () { sessionStorage.removeItem('reqId'); show('form'); };
+
+if (sessionStorage.getItem('reqId')) watch(sessionStorage.getItem('reqId'));
+</script>
+</body>
+</html>

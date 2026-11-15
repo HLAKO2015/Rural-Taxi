@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rural Taxi: driver</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Rural Taxi: driver</h1>
+  <p>People waiting for a taxi right now.</p>
+</header>
+<main>
+  <section id="loginView">
+    <label for="pin">Driver PIN</label>
+    <input id="pin" type="password" inputmode="numeric" autocomplete="off">
+    <button id="loginBtn" class="full" type="button">Show waiting passengers</button>
+  </section>
+
+  <section id="listView" class="hidden">
+    <div class="totals">
+      <div><strong id="peopleCount">0</strong>people waiting</div>
+      <div><strong id="reqCount">0</strong>requests</div>
+    </div>
+    <p id="gps" class="note"></p>
+    <div id="list"></div>
+  </section>
+  <p id="err" class="error" role="alert"></p>
+</main>
+
+<script>
+var pin = sessionStorage.getItem('pin') || '', pos = null, timer = null;
+var $ = function (id) { return document.getElementById(id); };
+
+function el(tag, cls, text) {
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;   // textContent keeps passenger input safe
+  return e;
+}
+
+function getPos(done) {
+  if (!navigator.geolocation) { done(); return; }
+  navigator.geolocation.getCurrentPosition(function (p) {
+    pos = { lat: p.coords.latitude, lng: p.coords.longitude }; done();
+  }, function () { pos = null; done(); }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 15000 });
+}
+
+function load() {
+  getPos(function () {
+    var q = 'pin=' + encodeURIComponent(pin) + (pos ? '&lat=' + pos.lat + '&lng=' + pos.lng : '');
+    fetch('/api/waiting?' + q).then(function (r) { return r.json(); }).then(function (d) {
+      if (d.error) { logout(d.error); return; }
+      $('err').textContent = '';
+      $('loginView').classList.add('hidden'); $('listView').classList.remove('hidden');
+      $('peopleCount').textContent = d.peopleCount;
+      $('reqCount').textContent = d.requestCount;
+      $('gps').textContent = pos
+        ? 'Sorted by distance from you. Times are estimates for rural roads.'
+        : 'Your location is off, so distances are not shown. Allow location access to see them.';
+      render(d.requests);
+    }).catch(function () { $('err').textContent = 'No connection. Trying again...'; });
+  });
+}
+
+function render(items) {
+  var list = $('list');
+  list.textContent = '';
+  if (!items.length) { list.appendChild(el('p', 'note', 'Nobody is waiting right now. This page refreshes every 10 seconds.')); return; }
+  items.forEach(function (r) {
+    var c = el('div', 'card');
+    c.appendChild(el('h3', '', r.name + ': ' + r.people + (r.people === 1 ? ' person' : ' people')));
+    if (r.km !== undefined) c.appendChild(el('div', 'eta', r.km + ' km away, about ' + r.minutes + ' min'));
+    c.appendChild(el('div', 'note', 'Waiting ' + r.waitedMin + ' min' + (r.dest ? ' | Going to: ' + r.dest : '')));
+    var row = el('div', 'row');
+    var map = el('a', 'btn plain', 'Open map');
+    map.href = 'https://www.google.com/maps/dir/?api=1&destination=' + r.lat + ',' + r.lng;
+    map.target = '_blank'; map.rel = 'noopener';
+    row.appendChild(map);
+    if (r.phone) { var call = el('a', 'btn plain', 'Call'); call.href = 'tel:' + r.phone.replace(/[^0-9+]/g, ''); row.appendChild(call); }
+    var done = el('button', 'go', 'Picked up');
+    done.type = 'button';
+    done.onclick = function () {
+      fetch('/api/pickup?id=' + r.id + '&pin=' + encodeURIComponent(pin), { method: 'POST' }).then(load);
+    };
+    row.appendChild(done);
+    c.appendChild(row);
+    list.appendChild(c);
+  });
+}
+
+function logout(msg) {
+  clearInterval(timer); sessionStorage.removeItem('pin'); pin = '';
+  $('listView').classList.add('hidden'); $('loginView').classList.remove('hidden');
+  $('err').textContent = msg;
+}
+
+function start() { clearInterval(timer); load(); timer = setInterval(load, 10000); }
+
+$('loginBtn').onclick = function () {
+  pin = $('pin').value; sessionStorage.setItem('pin', pin); start();
+};
+
+if (pin) start();
+</script>
+</body>
+</html>
