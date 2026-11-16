@@ -11,3 +11,17 @@
   <h1>Rural Taxi</h1>
   <p>Log in to request a taxi.</p>
 </header>
+
+<main>
+  <form id="f">
+    <label for="phone">Phone number</label>
+    <input id="phone" type="tel" inputmode="tel" autocomplete="username" maxlength="20" required>
+
+    <label for="pw">Password</label>
+    <input id="pw" type="password" autocomplete="current-password" maxlength="100" required>
+
+    <button class="full" type="submit">Log in</button>
+    <p id="err" class="error" role="alert"></p>
+  </form>
+  <p class="switch">New here? <a href="/register">Create an account</a></p>
+</main>
