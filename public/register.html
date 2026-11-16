@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rural Taxi: create account</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Rural Taxi</h1>
+  <p>Create an account to request taxis.</p>
+</header>
+<main>
+  <form id="f">
+    <label for="name">Your name</label>
+    <input id="name" autocomplete="name" maxlength="60" required>
+
+    <label for="phone">Phone number</label>
+    <input id="phone" type="tel" inputmode="tel" autocomplete="username" maxlength="20" required>
+    <p class="note">You will use this number to log in. Drivers can call it when they come for you.</p>
+
+    <label for="pw">Password (at least 8 characters)</label>
+    <input id="pw" type="password" autocomplete="new-password" minlength="8" maxlength="100" required>
+
+    <label for="pw2">Repeat password</label>
+    <input id="pw2" type="password" autocomplete="new-password" minlength="8" maxlength="100" required>
+
+    <button class="full" type="submit">Create account</button>
+    <p id="err" class="error" role="alert"></p>
+  </form>
+  <p class="switch">Already have an account? <a href="/login">Log in</a></p>
+</main>
+
+<script>
+var $ = function (id) { return document.getElementById(id); };
+
+fetch('/api/me').then(function (r) { if (r.ok) location.href = '/'; }).catch(function () {});
+
+$('f').onsubmit = function (e) {
+  e.preventDefault();
+  $('err').textContent = '';
+  if ($('pw').value !== $('pw2').value) { $('err').textContent = 'The two passwords do not match.'; return; }
+  fetch('/api/register', { method: 'POST', body: new URLSearchParams({
+      name: $('name').value, phone: $('phone').value, password: $('pw').value }) })
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (d.error) { $('err').textContent = d.error; return; }
+      location.href = '/';
+    })
+    .catch(function () { $('err').textContent = 'No connection. Try again when you have signal.'; });
+};
+</script>
+</body>
+</html>
