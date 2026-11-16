@@ -29,6 +29,7 @@
   <section id="waitView" class="hidden">
     <h2>Request sent</h2>
     <p id="state" class="ok"></p>
+    <a id="callDriver" class="btn full hidden" href="#">Call your driver</a>
     <p class="note">Keep this page open. It updates by itself.</p>
     <button id="cancelBtn" class="danger full" type="button">Cancel request</button>
     <button id="newBtn" class="plain full hidden" type="button">Make a new request</button>
@@ -89,11 +90,17 @@ function watch(id) {
       if (s === 'waiting') {
         msg = d.ahead === 0 ? 'You are first in line. Drivers can see you now.'
                             : d.ahead + ' request(s) ahead of you. Drivers can see you now.';
-      } else if (s === 'picked_up') { msg = 'A driver has marked you as picked up. Safe travels.'; }
+      } else if (s === 'coming') {
+        msg = d.driverName + ' is on the way to fetch you.' + (d.eta ? ' About ' + d.eta + ' min when they set off.' : '');
+        $('callDriver').href = 'tel:' + (d.driverPhone || '').replace(/[^0-9+]/g, '');
+        document.title = 'Driver on the way! | Rural Taxi';
+      } else if (s === 'picked_up') { msg = 'Your driver has marked you as picked up. Safe travels.'; }
       else if (s === 'cancelled') { msg = 'Request cancelled.'; }
       else { msg = 'Request expired. Please send a new one.'; }
       $('state').textContent = msg;
-      if (s !== 'waiting') { clearInterval(timer); $('cancelBtn').classList.add('hidden'); $('newBtn').classList.remove('hidden'); }
+      $('callDriver').classList.toggle('hidden', s !== 'coming' || !d.driverPhone);
+      if (s !== 'coming') document.title = 'Rural Taxi: request a taxi';
+      if (s !== 'waiting' && s !== 'coming') { clearInterval(timer); $('cancelBtn').classList.add('hidden'); $('newBtn').classList.remove('hidden'); }
     }).catch(function (e) { if (e.message !== 'auth') $('state').textContent = 'No signal. Trying again...'; });
   }
   poll();
@@ -116,6 +123,7 @@ $('logoutBtn').onclick = function () {
 
 // start: who is logged in, and do they already have a request waiting?
 api('/api/me').then(function (d) {
+  if (d.role === 'driver') { location.href = '/driver'; throw new Error('auth'); }
   $('who').textContent = 'Hello, ' + d.name + '. Request a taxi.';
   return api('/api/mine');
 }).then(function (d) {
