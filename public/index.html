@@ -9,16 +9,10 @@
 <body>
 <header>
   <h1>Rural Taxi</h1>
-  <p>Request a taxi. Drivers see where you are.</p>
+  <p id="who">Request a taxi. Drivers see where you are.</p>
 </header>
 <main>
-  <section id="formView">
-    <label for="name">Your name</label>
-    <input id="name" autocomplete="name" maxlength="60">
-
-    <label for="phone">Phone number (optional)</label>
-    <input id="phone" type="tel" autocomplete="tel" maxlength="20">
-
+  <section id="formView" class="hidden">
     <label for="people">How many people are travelling?</label>
     <input id="people" type="number" min="1" max="15" value="1" inputmode="numeric">
 
@@ -39,11 +33,21 @@
     <button id="cancelBtn" class="danger full" type="button">Cancel request</button>
     <button id="newBtn" class="plain full hidden" type="button">Make a new request</button>
   </section>
+
+  <button id="logoutBtn" class="link" type="button">Log out</button>
 </main>
 
 <script>
-var lat = null, lng = null, timer = null;
+var lat = null, lng = null, timer = null, reqId = null;
 var $ = function (id) { return document.getElementById(id); };
+
+// every call goes through here: if the login has ended we go to the login page
+function api(url, opts) {
+  return fetch(url, opts).then(function (r) {
+    if (r.status === 401) { location.href = '/login'; throw new Error('auth'); }
+    return r.json();
+  });
+}
 
 function show(view) {
   $('formView').classList.toggle('hidden', view !== 'form');
@@ -64,27 +68,24 @@ $('locBtn').onclick = function () {
 
 $('sendBtn').onclick = function () {
   $('err').textContent = '';
-  var body = new URLSearchParams({
-    name: $('name').value, phone: $('phone').value, people: $('people').value,
-    dest: $('dest').value, lat: lat, lng: lng
-  });
-  fetch('/api/request', { method: 'POST', body: body })
-    .then(function (r) { return r.json(); })
+  var body = new URLSearchParams({ people: $('people').value, dest: $('dest').value, lat: lat, lng: lng });
+  api('/api/request', { method: 'POST', body: body })
     .then(function (d) {
       if (d.error) { $('err').textContent = d.error; return; }
-      sessionStorage.setItem('reqId', d.id);
       watch(d.id);
     })
-    .catch(function () { $('err').textContent = 'No connection. Try again when you have signal.'; });
+    .catch(function (e) { if (e.message !== 'auth') $('err').textContent = 'No connection. Try again when you have signal.'; });
 };
 
 function watch(id) {
+  reqId = id;
   show('wait');
   $('cancelBtn').classList.remove('hidden');
   $('newBtn').classList.add('hidden');
   function poll() {
-    fetch('/api/status?id=' + id).then(function (r) { return r.json(); }).then(function (d) {
+    api('/api/status?id=' + id).then(function (d) {
       var s = d.status, msg = '';
+      if (d.error) { s = 'expired'; }
       if (s === 'waiting') {
         msg = d.ahead === 0 ? 'You are first in line. Drivers can see you now.'
                             : d.ahead + ' request(s) ahead of you. Drivers can see you now.';
@@ -93,7 +94,7 @@ function watch(id) {
       else { msg = 'Request expired. Please send a new one.'; }
       $('state').textContent = msg;
       if (s !== 'waiting') { clearInterval(timer); $('cancelBtn').classList.add('hidden'); $('newBtn').classList.remove('hidden'); }
-    }).catch(function () { $('state').textContent = 'No signal. Trying again...'; });
+    }).catch(function (e) { if (e.message !== 'auth') $('state').textContent = 'No signal. Trying again...'; });
   }
   poll();
   clearInterval(timer);
@@ -101,15 +102,25 @@ function watch(id) {
 }
 
 $('cancelBtn').onclick = function () {
-  fetch('/api/cancel?id=' + sessionStorage.getItem('reqId'), { method: 'POST' });
+  api('/api/cancel?id=' + reqId, { method: 'POST' }).catch(function () {});
   $('state').textContent = 'Request cancelled.';
   clearInterval(timer);
   $('cancelBtn').classList.add('hidden'); $('newBtn').classList.remove('hidden');
 };
 
-$('newBtn').onclick = function () { sessionStorage.removeItem('reqId'); show('form'); };
+$('newBtn').onclick = function () { show('form'); };
 
-if (sessionStorage.getItem('reqId')) watch(sessionStorage.getItem('reqId'));
+$('logoutBtn').onclick = function () {
+  fetch('/api/logout', { method: 'POST' }).finally(function () { location.href = '/login'; });
+};
+
+// start: who is logged in, and do they already have a request waiting?
+api('/api/me').then(function (d) {
+  $('who').textContent = 'Hello, ' + d.name + '. Request a taxi.';
+  return api('/api/mine');
+}).then(function (d) {
+  if (d.id) watch(d.id); else show('form');
+}).catch(function (e) { if (e.message !== 'auth') { show('form'); $('err').textContent = 'No connection.'; } });
 </script>
 </body>
 </html>
