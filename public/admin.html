@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rural Taxi: admin</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Rural Taxi: admin</h1>
+  <p>Customers and driver activity.</p>
+</header>
+<main class="wide">
+  <section id="loginBox">
+    <label for="pw">Admin password</label>
+    <input id="pw" type="password" autocomplete="current-password">
+    <button id="loginBtn" class="full" type="button">Open admin page</button>
+  </section>
+
+  <section id="dash" class="hidden">
+    <div class="totals">
+      <div><strong id="sCustomers">0</strong>customers</div>
+      <div><strong id="sDrivers">0</strong>drivers</div>
+      <div><strong id="sWaiting">0</strong>waiting now</div>
+      <div><strong id="sComing">0</strong>on the way</div>
+      <div><strong id="sPicked">0</strong>picked up</div>
+    </div>
+    <div class="tabs" id="tabs"></div>
+    <p class="note"><span id="updated"></span> <button id="refreshBtn" class="link" type="button" style="margin:0 8px">Refresh</button><button id="outBtn" class="link" type="button" style="margin:0">Close admin</button></p>
+    <div class="scroll"><table id="tbl"></table></div>
+  </section>
+  <p id="err" class="error" role="alert"></p>
+</main>
+
+<script>
+var pw = sessionStorage.getItem('adminpw') || '', data = null, tab = 'customers', timer = null;
+var $ = function (id) { return document.getElementById(id); };
+
+var EVENTS = {
+  registered: 'Registered', login: 'Logged in', login_failed: 'Failed login', logout: 'Logged out',
+  request_created: 'Requested a taxi', request_cancelled: 'Cancelled request',
+  on_the_way: 'On the way', picked_up: 'Picked up passenger', released: "Couldn't make it", pin_failed: 'Wrong PIN'
+};
+var TABS = [
+  ['customers', 'Customers'], ['drivers', 'Drivers'], ['customerLogs', 'Customer logs'], ['driverLogs', 'Driver logs']
+];
+
+function fmt(ts) { return new Date(ts * 1000).toLocaleString(); }
+
+function cell(tr, text, tag) { var c = document.createElement(tag || 'td'); c.textContent = text; tr.appendChild(c); }
+
+function draw() {
+  var t = $('tbl'); t.textContent = '';
+  var heads, rows;
+  if (tab === 'customers' || tab === 'drivers') {
+    heads = ['Name', 'Phone', 'Registered', tab === 'customers' ? 'Requests' : 'Pickups'];
+    rows = data[tab].map(function (r) { return [r.name, r.phone, fmt(r.created), String(r.count)]; });
+  } else {
+    heads = ['Time', tab === 'customerLogs' ? 'Customer' : 'Driver', 'Event', 'Details'];
+    rows = data[tab].map(function (r) { return [fmt(r.ts), r.who || '-', EVENTS[r.action] || r.action, r.detail]; });
+  }
+  var hr = document.createElement('tr');
+  heads.forEach(function (h) { cell(hr, h, 'th'); });
+  t.appendChild(hr);
+  if (!rows.length) { var e = document.createElement('tr'); cell(e, 'Nothing here yet.'); t.appendChild(e); }
+  rows.forEach(function (r) { var tr = document.createElement('tr'); r.forEach(function (v) { cell(tr, v); }); t.appendChild(tr); });
+  Array.prototype.forEach.call($('tabs').children, function (b) { b.classList.toggle('on', b.dataset.tab === tab); });
+}
+
+function buildTabs() {
+  var box = $('tabs'); box.textContent = '';
+  TABS.forEach(function (t) {
+    var b = document.createElement('button');
+    b.type = 'button'; b.textContent = t[1]; b.dataset.tab = t[0];
+    b.onclick = function () { tab = t[0]; draw(); };
+    box.appendChild(b);
+  });
+}
+
+function load() {
+  fetch('/api/admin/data', { method: 'POST', body: new URLSearchParams({ password: pw }) })
+    .then(function (r) { return r.json().then(function (d) { return { status: r.status, d: d }; }); })
+    .then(function (x) {
+      if (x.d.error) { close_(x.d.error); return; }
+      data = x.d; $('err').textContent = '';
+      $('loginBox').classList.add('hidden'); $('dash').classList.remove('hidden');
+      $('sCustomers').textContent = data.stats.customers; $('sDrivers').textContent = data.stats.drivers;
+      $('sWaiting').textContent = data.stats.waiting; $('sComing').textContent = data.stats.coming; $('sPicked').textContent = data.stats.pickedUp;
+      $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+      draw();
+    })
+    .catch(function () { $('err').textContent = 'No connection.'; });
+}
+
+function close_(msg) {
+  clearInterval(timer); sessionStorage.removeItem('adminpw'); pw = '';
+  $('dash').classList.add('hidden'); $('loginBox').classList.remove('hidden'); $('pw').value = '';
+  $('err').textContent = msg || '';
+}
+
+function open_() { buildTabs(); load(); clearInterval(timer); timer = setInterval(load, 30000); }
+
+$('loginBtn').onclick = function () { pw = $('pw').value; sessionStorage.setItem('adminpw', pw); open_(); };
+$('pw').onkeydown = function (e) { if (e.key === 'Enter') $('loginBtn').onclick(); };
+$('refreshBtn').onclick = load;
+$('outBtn').onclick = function () { close_(''); };
+
+if (pw) open_();
+</script>
+</body>
+</html>
