@@ -25,3 +25,24 @@
   </form>
   <p class="switch">New here? <a href="/register">Create an account</a></p>
 </main>
+
+<script>
+var $ = function (id) { return document.getElementById(id); };
+
+// already logged in? go straight to the request page
+fetch('/api/me').then(function (r) { if (r.ok) location.href = '/'; }).catch(function () {});
+
+$('f').onsubmit = function (e) {
+  e.preventDefault();
+  $('err').textContent = '';
+  fetch('/api/login', { method: 'POST', body: new URLSearchParams({ phone: $('phone').value, password: $('pw').value }) })
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (d.error) { $('err').textContent = d.error; return; }
+      location.href = '/';
+    })
+    .catch(function () { $('err').textContent = 'No connection. Try again when you have signal.'; });
+};
+</script>
+</body>
+</html>
