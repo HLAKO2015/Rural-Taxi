@@ -15,18 +15,19 @@ import java.sql.*;
 import java.util.*;
 import java.util.concurrent.Executors;
 
-/*Rural Backend*/
+/** Rural Taxi: tiny web app. Run: java -cp lib/sqlite-jdbc.jar Server.java */
 public class Server {
     static final String PIN = System.getenv().getOrDefault("DRIVER_PIN", "1234");
+    static final String ADMIN_PASSWORD = System.getenv().getOrDefault("ADMIN_PASSWORD", "");
     static final double AVG_SPEED_KMH = 40;   // typical rural road speed
     static final double ROAD_FACTOR = 1.3;    // roads are longer than a straight line
-    static final long EXPIRE_SECONDS = 2 * 60 * 60;          // waiting requests older than 2h are dropped
-    static final long SESSION_SECONDS = 30L * 24 * 60 * 60;  // passenger stays logged in for 30 days
+    static final long EXPIRE_SECONDS = 2 * 60 * 60;          // open requests older than 2h are dropped
+    static final long SESSION_SECONDS = 30L * 24 * 60 * 60;  // stay logged in for 30 days
     static final SecureRandom RNG = new SecureRandom();
     static Connection db;
 
-    record Req(long id, String name, String phone, int people, String dest,
-               double lat, double lng, long created, double km) {}
+    record Req(long id, String name, String phone, int people, String dest, double lat, double lng,
+               long created, double km, String status, long driverId, String driverName) {}
 
     static class Err extends Exception {
         final int code;
@@ -49,33 +50,59 @@ public class Server {
                 + "salt TEXT NOT NULL, hash TEXT NOT NULL, created INTEGER NOT NULL)");
             s.execute("CREATE TABLE IF NOT EXISTS sessions("
                 + "token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL)");
-            try { s.execute("ALTER TABLE requests ADD COLUMN user_id INTEGER"); } catch (SQLException ignore) { }
+            s.execute("CREATE TABLE IF NOT EXISTS logs("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, actor_type TEXT NOT NULL, "
+                + "actor_id INTEGER, actor_name TEXT, action TEXT NOT NULL, detail TEXT)");
+            // upgrades for databases made by older versions (errors mean the column already exists)
+            for (String alter : new String[] {
+                "ALTER TABLE requests ADD COLUMN user_id INTEGER",
+                "ALTER TABLE requests ADD COLUMN driver_id INTEGER",
+                "ALTER TABLE requests ADD COLUMN driver_name TEXT",
+                "ALTER TABLE requests ADD COLUMN driver_phone TEXT",
+                "ALTER TABLE requests ADD COLUMN coming_at INTEGER",
+                "ALTER TABLE requests ADD COLUMN eta_min INTEGER",
+                "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'passenger'" }) {
+                try { s.execute(alter); } catch (SQLException ignore) { }
+            }
         }
         int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "8080"));
         HttpServer srv = HttpServer.create(new InetSocketAddress(port), 0);
-        // passenger accounts
-        srv.createContext("/api/register", ex -> api(ex, true, Server::register));
-        srv.createContext("/api/login",    ex -> api(ex, true, Server::login));
-        srv.createContext("/api/logout",   ex -> api(ex, true, Server::logout));
-        srv.createContext("/api/me",       ex -> api(ex, false, Server::me));
-        // passenger requests (login required)
-        srv.createContext("/api/request",  ex -> api(ex, true, Server::newRequest));
-        srv.createContext("/api/mine",     ex -> api(ex, false, Server::mine));
-        srv.createContext("/api/status",   ex -> api(ex, false, Server::status));
-        srv.createContext("/api/cancel",   ex -> api(ex, true, Server::cancel));
-        // driver side (PIN)
-        srv.createContext("/api/waiting",  ex -> api(ex, false, Server::waiting));
-        srv.createContext("/api/pickup",   ex -> api(ex, true, Server::pickup));
+        // accounts (passengers and drivers)
+        srv.createContext("/api/register",        ex -> api(ex, true, Server::register));
+        srv.createContext("/api/driver/register", ex -> api(ex, true, Server::driverRegister));
+        srv.createContext("/api/login",           ex -> api(ex, true, Server::login));
+        srv.createContext("/api/logout",          ex -> api(ex, true, Server::logout));
+        srv.createContext("/api/me",              ex -> api(ex, false, Server::me));
+        // passenger side (passenger login required)
+        srv.createContext("/api/request",         ex -> api(ex, true, Server::newRequest));
+        srv.createContext("/api/mine",            ex -> api(ex, false, Server::mine));
+        srv.createContext("/api/status",          ex -> api(ex, false, Server::status));
+        srv.createContext("/api/cancel",          ex -> api(ex, true, Server::cancel));
+        // driver side: list = PIN (view only) or driver login (full); actions = driver login
+        srv.createContext("/api/waiting",         ex -> api(ex, false, Server::waiting));
+        srv.createContext("/api/coming",          ex -> api(ex, true, Server::coming));
+        srv.createContext("/api/pickup",          ex -> api(ex, true, Server::pickup));
+        srv.createContext("/api/release",         ex -> api(ex, true, Server::release));
+        // admin (password from ADMIN_PASSWORD)
+        srv.createContext("/api/admin/data",      ex -> api(ex, true, Server::adminData));
         srv.createContext("/", Server::staticFile);
         srv.setExecutor(Executors.newFixedThreadPool(4)); // small and light
         srv.start();
         System.out.println("Rural Taxi running on port " + port);
         if (PIN.equals("1234")) System.out.println("WARNING: default driver PIN in use. Set DRIVER_PIN before going public.");
+        if (ADMIN_PASSWORD.isEmpty()) System.out.println("NOTE: admin page is switched off. Set ADMIN_PASSWORD to turn it on.");
     }
 
-    // ---------- passenger accounts ----------
+    // ---------- accounts ----------
 
-    static String register(Map<String, String> p) throws Exception {
+    static String register(Map<String, String> p) throws Exception { return registerUser(p, "passenger"); }
+
+    static String driverRegister(Map<String, String> p) throws Exception {
+        checkPin(p);                       // the driver PIN works like an invitation code
+        return registerUser(p, "driver");
+    }
+
+    static String registerUser(Map<String, String> p, String role) throws Exception {
         String rl = "reg:" + p.get("_ip");
         if (tooMany(rl, 5, 600)) throw new Err(429, "Too many sign-ups from this connection. Try again in a few minutes.");
         record(rl);
@@ -92,10 +119,10 @@ public class Server {
         long uid;
         synchronized (db) {
             try (PreparedStatement ps = db.prepareStatement(
-                "INSERT INTO users(name,phone,salt,hash,created) VALUES(?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS)) {
+                "INSERT INTO users(name,phone,salt,hash,created,role) VALUES(?,?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS)) {
                 ps.setString(1, name); ps.setString(2, phone);
                 ps.setString(3, Base64.getEncoder().encodeToString(salt)); ps.setString(4, hash);
-                ps.setLong(5, now());
+                ps.setLong(5, now()); ps.setString(6, role);
                 ps.executeUpdate();
                 try (ResultSet k = ps.getGeneratedKeys()) { k.next(); uid = k.getLong(1); }
             } catch (SQLException e) {
@@ -103,21 +130,23 @@ public class Server {
             }
         }
         p.put("_setcookie", newSession(uid));
+        log(role, uid, name, "registered", "ip " + p.get("_ip"));
         return "{\"ok\":true,\"name\":\"" + esc(name) + "\"}";
     }
 
     static String login(Map<String, String> p) throws Exception {
+        String role = "driver".equals(p.get("role")) ? "driver" : "passenger";
         String phone = normPhone(p.get("phone"));
         String pw = p.get("password") == null ? "" : p.get("password");
         String key = "login:" + p.get("_ip") + ":" + phone;
         if (tooMany(key, 10, 600)) throw new Err(429, "Too many wrong attempts. Try again in 10 minutes.");
-        long uid = -1; String salt = null, hash = null;
+        long uid = -1; String salt = null, hash = null, name = null, userRole = null;
         if (phone != null && pw.length() <= 100) {
             synchronized (db) {
-                try (PreparedStatement ps = db.prepareStatement("SELECT id,salt,hash FROM users WHERE phone=?")) {
+                try (PreparedStatement ps = db.prepareStatement("SELECT id,salt,hash,name,role FROM users WHERE phone=?")) {
                     ps.setString(1, phone);
                     try (ResultSet r = ps.executeQuery()) {
-                        if (r.next()) { uid = r.getLong(1); salt = r.getString(2); hash = r.getString(3); }
+                        if (r.next()) { uid = r.getLong(1); salt = r.getString(2); hash = r.getString(3); name = r.getString(4); userRole = r.getString(5); }
                     }
                 }
             }
@@ -126,8 +155,16 @@ public class Server {
         byte[] saltBytes = salt != null ? Base64.getDecoder().decode(salt) : new byte[16];
         String attempt = hashPw(pw.length() <= 100 ? pw : "x", saltBytes);
         boolean ok = hash != null && MessageDigest.isEqual(hash.getBytes(StandardCharsets.UTF_8), attempt.getBytes(StandardCharsets.UTF_8));
-        if (!ok) { record(key); throw new Err(401, "Wrong phone number or password."); }
+        if (!ok) {
+            record(key);
+            log(role, null, phone == null ? "" : phone, "login_failed", "ip " + p.get("_ip"));
+            throw new Err(401, "Wrong phone number or password.");
+        }
+        if (!role.equals(userRole))
+            throw new Err(403, userRole.equals("driver") ? "This is a driver account. Please log in on the driver page."
+                                                         : "This is a passenger account. Please log in on the passenger page.");
         p.put("_setcookie", newSession(uid));
+        log(role, uid, name, "login", "ip " + p.get("_ip"));
         return "{\"ok\":true}";
     }
 
@@ -139,6 +176,7 @@ public class Server {
                     ps.setString(1, sha256(tok)); ps.executeUpdate();
                 }
             }
+            if (p.get("_uid") != null) log(p.get("_urole"), Long.parseLong(p.get("_uid")), p.get("_uname"), "logout", "");
         }
         p.put("_setcookie", "");
         return "{\"ok\":true}";
@@ -146,17 +184,23 @@ public class Server {
 
     static String me(Map<String, String> p) throws Exception {
         requireUser(p);
-        return "{\"name\":\"" + esc(p.get("_uname")) + "\",\"phone\":\"" + esc(p.get("_uphone")) + "\"}";
+        return "{\"name\":\"" + esc(p.get("_uname")) + "\",\"phone\":\"" + esc(p.get("_uphone"))
+             + "\",\"role\":\"" + p.get("_urole") + "\"}";
     }
 
     static void requireUser(Map<String, String> p) throws Err {
         if (p.get("_uid") == null) throw new Err(401, "Please log in.");
     }
 
-    // ---------- passenger requests ----------
+    static void requireRole(Map<String, String> p, String role) throws Err {
+        requireUser(p);
+        if (!role.equals(p.get("_urole"))) throw new Err(403, "This needs a " + role + " account.");
+    }
+
+    // ---------- passenger side ----------
 
     static String newRequest(Map<String, String> p) throws Exception {
-        requireUser(p);
+        requireRole(p, "passenger");
         long uid = Long.parseLong(p.get("_uid"));
         String rl = "req:" + uid;
         if (tooMany(rl, 5, 600)) throw new Err(429, "Too many requests. Try again in a few minutes.");
@@ -167,11 +211,13 @@ public class Server {
         if (people < 1 || people > 15) throw new Err(400, "Passengers must be between 1 and 15.");
         if (Double.isNaN(lat) || Double.isNaN(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180)
             throw new Err(400, "Location missing. Tap 'Use my location'.");
+        long id;
         synchronized (db) {
             expire();
-            try (PreparedStatement c = db.prepareStatement("SELECT COUNT(*) FROM requests WHERE user_id=? AND status='waiting'")) {
+            try (PreparedStatement c = db.prepareStatement(
+                "SELECT COUNT(*) FROM requests WHERE user_id=? AND status IN ('waiting','coming')")) {
                 c.setLong(1, uid);
-                try (ResultSet r = c.executeQuery()) { r.next(); if (r.getInt(1) > 0) throw new Err(409, "You already have a request waiting. Cancel it first."); }
+                try (ResultSet r = c.executeQuery()) { r.next(); if (r.getInt(1) > 0) throw new Err(409, "You already have an open request. Cancel it first."); }
             }
             try (PreparedStatement ps = db.prepareStatement(
                 "INSERT INTO requests(name,phone,people,dest,lat,lng,created,user_id) VALUES(?,?,?,?,?,?,?,?)",
@@ -180,17 +226,19 @@ public class Server {
                 ps.setString(4, dest); ps.setDouble(5, lat); ps.setDouble(6, lng);
                 ps.setLong(7, now()); ps.setLong(8, uid);
                 ps.executeUpdate();
-                try (ResultSet k = ps.getGeneratedKeys()) { k.next(); return "{\"id\":" + k.getLong(1) + "}"; }
+                try (ResultSet k = ps.getGeneratedKeys()) { k.next(); id = k.getLong(1); }
             }
         }
+        log("customer", uid, p.get("_uname"), "request_created", "request #" + id + " for " + people + (people == 1 ? " person" : " people"));
+        return "{\"id\":" + id + "}";
     }
 
     static String mine(Map<String, String> p) throws Exception {
-        requireUser(p);
+        requireRole(p, "passenger");
         synchronized (db) {
             expire();
             try (PreparedStatement ps = db.prepareStatement(
-                "SELECT id FROM requests WHERE user_id=? AND status='waiting' ORDER BY id DESC LIMIT 1")) {
+                "SELECT id FROM requests WHERE user_id=? AND status IN ('waiting','coming') ORDER BY id DESC LIMIT 1")) {
                 ps.setLong(1, Long.parseLong(p.get("_uid")));
                 try (ResultSet r = ps.executeQuery()) { return r.next() ? "{\"id\":" + r.getLong(1) + "}" : "{\"id\":null}"; }
             }
@@ -198,109 +246,289 @@ public class Server {
     }
 
     static String status(Map<String, String> p) throws Exception {
-        requireUser(p);
+        requireRole(p, "passenger");
         long id = (long) num(p.get("id"));
         synchronized (db) {
             expire();
-            try (PreparedStatement ps = db.prepareStatement("SELECT status, created FROM requests WHERE id=? AND user_id=?")) {
+            try (PreparedStatement ps = db.prepareStatement(
+                "SELECT status, created, driver_name, driver_phone, eta_min FROM requests WHERE id=? AND user_id=?")) {
                 ps.setLong(1, id); ps.setLong(2, Long.parseLong(p.get("_uid")));
                 try (ResultSet r = ps.executeQuery()) {
                     if (!r.next()) throw new Err(404, "Request not found.");
                     String st = r.getString(1);
                     long created = r.getLong(2);
-                    int ahead = 0;
+                    StringBuilder sb = new StringBuilder("{\"status\":\"").append(st).append('"');
                     if (st.equals("waiting")) {
+                        int ahead = 0;
                         try (PreparedStatement q = db.prepareStatement(
                             "SELECT COUNT(*) FROM requests WHERE status='waiting' AND (created<? OR (created=? AND id<?))")) {
                             q.setLong(1, created); q.setLong(2, created); q.setLong(3, id);
                             try (ResultSet c = q.executeQuery()) { c.next(); ahead = c.getInt(1); }
                         }
+                        sb.append(",\"ahead\":").append(ahead);
+                    } else if (st.equals("coming")) {
+                        int eta = r.getInt(5);
+                        boolean noEta = r.wasNull();
+                        sb.append(",\"driverName\":\"").append(esc(r.getString(3))).append('"')
+                          .append(",\"driverPhone\":\"").append(esc(r.getString(4))).append('"')
+                          .append(",\"eta\":").append(noEta ? "null" : String.valueOf(eta));
                     }
-                    return "{\"status\":\"" + st + "\",\"ahead\":" + ahead + "}";
+                    return sb.append('}').toString();
                 }
             }
         }
     }
 
     static String cancel(Map<String, String> p) throws Exception {
-        requireUser(p);
+        requireRole(p, "passenger");
+        long id = (long) num(p.get("id"));
+        int n;
         synchronized (db) {
             try (PreparedStatement ps = db.prepareStatement(
-                "UPDATE requests SET status='cancelled' WHERE id=? AND user_id=? AND status='waiting'")) {
-                ps.setLong(1, (long) num(p.get("id"))); ps.setLong(2, Long.parseLong(p.get("_uid")));
-                ps.executeUpdate();
+                "UPDATE requests SET status='cancelled' WHERE id=? AND user_id=? AND status IN ('waiting','coming')")) {
+                ps.setLong(1, id); ps.setLong(2, Long.parseLong(p.get("_uid")));
+                n = ps.executeUpdate();
             }
         }
+        if (n > 0) log("customer", Long.parseLong(p.get("_uid")), p.get("_uname"), "request_cancelled", "request #" + id);
         return "{\"ok\":true}";
     }
 
-    // ---------- driver side (PIN) ----------
+    // ---------- driver side ----------
 
-    static String pickup(Map<String, String> p) throws Exception {
-        checkPin(p);
-        synchronized (db) {
-            try (PreparedStatement ps = db.prepareStatement(
-                "UPDATE requests SET status='picked_up' WHERE id=? AND status='waiting'")) {
-                ps.setLong(1, (long) num(p.get("id"))); ps.executeUpdate();
-            }
-        }
-        return "{\"ok\":true}";
-    }
-
+    /** Driver list. A driver login gives the full view; the PIN alone gives a view-only list. */
     static String waiting(Map<String, String> p) throws Exception {
-        checkPin(p);
+        boolean full = "driver".equals(p.get("_urole"));
+        if (!full) checkPin(p);
+        long myId = full ? Long.parseLong(p.get("_uid")) : -1;
         double dlat = num(p.get("lat")), dlng = num(p.get("lng"));
         boolean hasPos = !Double.isNaN(dlat) && !Double.isNaN(dlng);
-        List<Req> list = new ArrayList<>();
+        List<Req> open = new ArrayList<>(), taken = new ArrayList<>();
         synchronized (db) {
             expire();
             try (Statement s = db.createStatement();
-                 ResultSet r = s.executeQuery("SELECT id,name,phone,people,dest,lat,lng,created "
-                     + "FROM requests WHERE status='waiting' ORDER BY created")) {
+                 ResultSet r = s.executeQuery("SELECT id,name,phone,people,dest,lat,lng,created,status,driver_id,driver_name "
+                     + "FROM requests WHERE status IN ('waiting','coming') ORDER BY created")) {
                 while (r.next()) {
                     double km = hasPos ? haversine(dlat, dlng, r.getDouble(6), r.getDouble(7)) * ROAD_FACTOR : -1;
-                    list.add(new Req(r.getLong(1), r.getString(2), r.getString(3), r.getInt(4),
-                        r.getString(5), r.getDouble(6), r.getDouble(7), r.getLong(8), km));
+                    Req q = new Req(r.getLong(1), r.getString(2), r.getString(3), r.getInt(4), r.getString(5),
+                        r.getDouble(6), r.getDouble(7), r.getLong(8), km, r.getString(9), r.getLong(10), r.getString(11));
+                    (q.status().equals("waiting") ? open : taken).add(q);
                 }
             }
         }
-        if (hasPos) list.sort(Comparator.comparingDouble(Req::km));
+        if (hasPos) open.sort(Comparator.comparingDouble(Req::km));
         int people = 0;
-        StringBuilder sb = new StringBuilder("{\"requests\":[");
-        for (int i = 0; i < list.size(); i++) {
-            Req q = list.get(i);
-            people += q.people();
-            if (i > 0) sb.append(',');
-            sb.append("{\"id\":").append(q.id())
-              .append(",\"name\":\"").append(esc(q.name())).append('"')
-              .append(",\"phone\":\"").append(esc(q.phone())).append('"')
-              .append(",\"people\":").append(q.people())
-              .append(",\"dest\":\"").append(esc(q.dest())).append('"')
-              .append(",\"lat\":").append(q.lat()).append(",\"lng\":").append(q.lng())
-              .append(",\"waitedMin\":").append((now() - q.created()) / 60);
-            if (hasPos) {
-                sb.append(",\"km\":").append(String.format(Locale.ROOT, "%.1f", q.km()))
-                  .append(",\"minutes\":").append((int) Math.ceil(q.km() / AVG_SPEED_KMH * 60));
+        StringBuilder sb = new StringBuilder("{\"mode\":\"" + (full ? "full" : "view") + "\",\"requests\":[");
+        boolean first = true;
+        for (List<Req> group : List.of(open, taken)) {
+            for (Req q : group) {
+                if (q.status().equals("waiting")) people += q.people();
+                if (!first) sb.append(',');
+                first = false;
+                // the PIN-only view gets first names only: no phone number and no exact location
+                String shownName = full ? q.name() : q.name().split(" ")[0];
+                sb.append("{\"id\":").append(q.id())
+                  .append(",\"status\":\"").append(q.status()).append('"')
+                  .append(",\"name\":\"").append(esc(shownName)).append('"')
+                  .append(",\"people\":").append(q.people())
+                  .append(",\"dest\":\"").append(esc(q.dest())).append('"')
+                  .append(",\"waitedMin\":").append((now() - q.created()) / 60);
+                if (full && (q.status().equals("waiting") || q.driverId() == myId))
+                            sb.append(",\"phone\":\"").append(esc(q.phone())).append('"')
+                            .append(",\"lat\":").append(q.lat()).append(",\"lng\":").append(q.lng());
+                if (hasPos) sb.append(",\"km\":").append(String.format(Locale.ROOT, "%.1f", q.km()))
+                              .append(",\"minutes\":").append((int) Math.ceil(q.km() / AVG_SPEED_KMH * 60));
+                if (q.status().equals("coming"))
+                    sb.append(",\"driverName\":\"").append(esc(q.driverName())).append('"')
+                      .append(",\"mine\":").append(full && q.driverId() == myId);
+                sb.append('}');
             }
-            sb.append('}');
         }
-        return sb.append("],\"requestCount\":").append(list.size())
-                 .append(",\"peopleCount\":").append(people).append('}').toString();
+        return sb.append("],\"requestCount\":").append(open.size())
+                 .append(",\"peopleCount\":").append(people)
+                 .append(",\"comingCount\":").append(taken.size()).append('}').toString();
+    }
+
+    /** Driver taps "I'm on my way". First driver wins; the passenger sees it on their page. */
+    static String coming(Map<String, String> p) throws Exception {
+        requireRole(p, "driver");
+        long uid = Long.parseLong(p.get("_uid")), id = (long) num(p.get("id"));
+        double dlat = num(p.get("lat")), dlng = num(p.get("lng"));
+        synchronized (db) {
+            expire();
+            String pname; Integer eta = null;
+            try (PreparedStatement ps = db.prepareStatement("SELECT name,lat,lng FROM requests WHERE id=? AND status='waiting'")) {
+                ps.setLong(1, id);
+                try (ResultSet r = ps.executeQuery()) {
+                    if (!r.next()) throw new Err(409, "That passenger is no longer waiting, or another driver is already on the way.");
+                    pname = r.getString(1);
+                    if (!Double.isNaN(dlat) && !Double.isNaN(dlng))
+                        eta = (int) Math.ceil(haversine(dlat, dlng, r.getDouble(2), r.getDouble(3)) * ROAD_FACTOR / AVG_SPEED_KMH * 60);
+                }
+            }
+            try (PreparedStatement ps = db.prepareStatement(
+                "UPDATE requests SET status='coming', driver_id=?, driver_name=?, driver_phone=?, coming_at=?, eta_min=? "
+                + "WHERE id=? AND status='waiting'")) {
+                ps.setLong(1, uid); ps.setString(2, p.get("_uname")); ps.setString(3, p.get("_uphone"));
+                ps.setLong(4, now());
+                if (eta == null) ps.setNull(5, Types.INTEGER); else ps.setInt(5, eta);
+                ps.setLong(6, id);
+                ps.executeUpdate();
+            }
+            log("driver", uid, p.get("_uname"), "on_the_way",
+                "request #" + id + " (" + pname + ")" + (eta != null ? ", about " + eta + " min" : ""));
+        }
+        return "{\"ok\":true}";
+    }
+
+    static String pickup(Map<String, String> p) throws Exception {
+        requireRole(p, "driver");
+        return finishTrip(p, "picked_up", "picked_up");
+    }
+
+    static String release(Map<String, String> p) throws Exception {
+        requireRole(p, "driver");
+        return finishTrip(p, "waiting", "released");
+    }
+
+    /** Only the driver who is on the way can mark the passenger picked up, or hand them back to the queue. */
+    static String finishTrip(Map<String, String> p, String newStatus, String logAction) throws Exception {
+        long uid = Long.parseLong(p.get("_uid")), id = (long) num(p.get("id"));
+        int n;
+        synchronized (db) {
+            String sql = newStatus.equals("waiting")
+                ? "UPDATE requests SET status='waiting', driver_id=NULL, driver_name=NULL, driver_phone=NULL, coming_at=NULL, eta_min=NULL "
+                  + "WHERE id=? AND driver_id=? AND status='coming'"
+                : "UPDATE requests SET status=? WHERE id=? AND driver_id=? AND status='coming'";
+            try (PreparedStatement ps = db.prepareStatement(sql)) {
+                int i = 1;
+                if (!newStatus.equals("waiting")) ps.setString(i++, newStatus);
+                ps.setLong(i++, id); ps.setLong(i, uid);
+                n = ps.executeUpdate();
+            }
+        }
+        if (n == 0) throw new Err(409, "That request is not assigned to you.");
+        log("driver", uid, p.get("_uname"), logAction, "request #" + id);
+        return "{\"ok\":true}";
+    }
+
+    // ---------- admin ----------
+
+    static String adminData(Map<String, String> p) throws Exception {
+        if (ADMIN_PASSWORD.isEmpty()) throw new Err(403, "The admin page is not set up. Set ADMIN_PASSWORD on the server.");
+        String key = "adm:" + p.get("_ip");
+        if (tooMany(key, 10, 600)) throw new Err(429, "Too many wrong passwords. Try again in 10 minutes.");
+        String given = p.get("password") == null ? "" : p.get("password");
+        if (!MessageDigest.isEqual(ADMIN_PASSWORD.getBytes(StandardCharsets.UTF_8), given.getBytes(StandardCharsets.UTF_8))) {
+            record(key);
+            throw new Err(401, "Wrong admin password.");
+        }
+        StringBuilder sb = new StringBuilder("{");
+        synchronized (db) {
+            expire();
+            try (Statement s = db.createStatement()) {
+                sb.append("\"stats\":{");
+                sb.append("\"customers\":").append(count(s, "SELECT COUNT(*) FROM users WHERE role='passenger'"));
+                sb.append(",\"drivers\":").append(count(s, "SELECT COUNT(*) FROM users WHERE role='driver'"));
+                sb.append(",\"waiting\":").append(count(s, "SELECT COUNT(*) FROM requests WHERE status='waiting'"));
+                sb.append(",\"coming\":").append(count(s, "SELECT COUNT(*) FROM requests WHERE status='coming'"));
+                sb.append(",\"pickedUp\":").append(count(s, "SELECT COUNT(*) FROM requests WHERE status='picked_up'"));
+                sb.append("},\"customers\":[");
+                try (ResultSet r = s.executeQuery("SELECT u.id,u.name,u.phone,u.created,"
+                    + "(SELECT COUNT(*) FROM requests q WHERE q.user_id=u.id) FROM users u "
+                    + "WHERE u.role='passenger' ORDER BY u.created DESC LIMIT 500")) {
+                    boolean f = true;
+                    while (r.next()) {
+                        if (!f) sb.append(','); f = false;
+                        sb.append("{\"name\":\"").append(esc(r.getString(2))).append("\",\"phone\":\"").append(esc(r.getString(3)))
+                          .append("\",\"created\":").append(r.getLong(4)).append(",\"count\":").append(r.getInt(5)).append('}');
+                    }
+                }
+                sb.append("],\"drivers\":[");
+                try (ResultSet r = s.executeQuery("SELECT u.id,u.name,u.phone,u.created,"
+                    + "(SELECT COUNT(*) FROM requests q WHERE q.driver_id=u.id AND q.status='picked_up') FROM users u "
+                    + "WHERE u.role='driver' ORDER BY u.created DESC LIMIT 500")) {
+                    boolean f = true;
+                    while (r.next()) {
+                        if (!f) sb.append(','); f = false;
+                        sb.append("{\"name\":\"").append(esc(r.getString(2))).append("\",\"phone\":\"").append(esc(r.getString(3)))
+                          .append("\",\"created\":").append(r.getLong(4)).append(",\"count\":").append(r.getInt(5)).append('}');
+                    }
+                }
+                sb.append("],\"customerLogs\":").append(logs(s, "customer"));
+                sb.append(",\"driverLogs\":").append(logs(s, "driver")).append('}');
+            }
+        }
+        return sb.toString();
+    }
+
+    static int count(Statement s, String sql) throws SQLException {
+        try (ResultSet r = s.executeQuery(sql)) { r.next(); return r.getInt(1); }
+    }
+
+    static String logs(Statement s, String actor) throws SQLException {
+        StringBuilder sb = new StringBuilder("[");
+        try (PreparedStatement ps = db.prepareStatement(
+            "SELECT ts,actor_name,action,detail FROM logs WHERE actor_type=? ORDER BY id DESC LIMIT 200")) {
+            ps.setString(1, actor);
+            try (ResultSet r = ps.executeQuery()) {
+                boolean f = true;
+                while (r.next()) {
+                    if (!f) sb.append(','); f = false;
+                    sb.append("{\"ts\":").append(r.getLong(1)).append(",\"who\":\"").append(esc(r.getString(2)))
+                      .append("\",\"action\":\"").append(esc(r.getString(3))).append("\",\"detail\":\"").append(esc(r.getString(4))).append("\"}");
+                }
+            }
+        }
+        return sb.append(']').toString();
     }
 
     // ---------- helpers ----------
+
+    static void log(String actor, Long id, String name, String action, String detail) {
+        try {
+            synchronized (db) {
+                try (PreparedStatement ps = db.prepareStatement(
+                    "INSERT INTO logs(ts,actor_type,actor_id,actor_name,action,detail) VALUES(?,?,?,?,?,?)",
+                    Statement.RETURN_GENERATED_KEYS)) {
+                    ps.setLong(1, now()); ps.setString(2, actor.equals("passenger") ? "customer" : actor);
+                    if (id == null) ps.setNull(3, Types.INTEGER); else ps.setLong(3, id);
+                    ps.setString(4, clean(name, 60)); ps.setString(5, action); ps.setString(6, clean(detail, 200));
+                    ps.executeUpdate();
+                    try (ResultSet k = ps.getGeneratedKeys()) {
+                        if (k.next() && k.getLong(1) % 200 == 0) {      // keep roughly the last 5000 log lines
+                            try (PreparedStatement d = db.prepareStatement("DELETE FROM logs WHERE id<?")) {
+                                d.setLong(1, k.getLong(1) - 5000); d.executeUpdate();
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (SQLException e) { e.printStackTrace(); }
+    }
 
     static void expire() throws SQLException {
         try (PreparedStatement ps = db.prepareStatement(
             "UPDATE requests SET status='expired' WHERE status='waiting' AND created<?")) {
             ps.setLong(1, now() - EXPIRE_SECONDS); ps.executeUpdate();
         }
+        try (PreparedStatement ps = db.prepareStatement(
+            "UPDATE requests SET status='expired' WHERE status='coming' AND coming_at<?")) {
+            ps.setLong(1, now() - EXPIRE_SECONDS); ps.executeUpdate();
+        }
     }
 
     static void checkPin(Map<String, String> p) throws Err {
+        String given = p.get("pin");
+        if (given == null || given.isEmpty()) throw new Err(401, "Enter the driver PIN.");
         String key = "pin:" + p.get("_ip");
         if (tooMany(key, 10, 600)) throw new Err(429, "Too many wrong PINs. Try again in 10 minutes.");
-        if (!PIN.equals(p.get("pin"))) { record(key); throw new Err(401, "Wrong driver PIN."); }
+        if (!PIN.equals(given)) {
+            record(key);
+            log("driver", null, "", "pin_failed", "ip " + p.get("_ip"));
+            throw new Err(401, "Wrong driver PIN.");
+        }
     }
 
     // Phone numbers: keep digits and a leading +, treat +27... and 27... as 0... (South Africa)
@@ -346,13 +574,14 @@ public class Server {
         if (tok == null || tok.isEmpty() || tok.length() > 100) return;
         synchronized (db) {
             try (PreparedStatement ps = db.prepareStatement(
-                "SELECT u.id,u.name,u.phone FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>?")) {
+                "SELECT u.id,u.name,u.phone,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>?")) {
                 ps.setString(1, sha256(tok)); ps.setLong(2, now());
                 try (ResultSet r = ps.executeQuery()) {
                     if (r.next()) {
                         p.put("_uid", String.valueOf(r.getLong(1)));
                         p.put("_uname", r.getString(2));
                         p.put("_uphone", r.getString(3));
+                        p.put("_urole", r.getString(4));
                     }
                 }
             }
@@ -465,6 +694,7 @@ public class Server {
         if (path.equals("/driver")) path = "/driver.html";
         if (path.equals("/login")) path = "/login.html";
         if (path.equals("/register")) path = "/register.html";
+        if (path.equals("/admin")) path = "/admin.html";
         Path base = Paths.get("public").toAbsolutePath().normalize();
         Path f = base.resolve("." + path).normalize();
         if (!f.startsWith(base) || !Files.isRegularFile(f)) {
