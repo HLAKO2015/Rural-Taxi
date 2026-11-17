@@ -43,6 +43,8 @@
       <input id="rpw" type="password" autocomplete="new-password" minlength="8" maxlength="100" required>
       <label for="rpin">Driver PIN</label>
       <input id="rpin" type="password" inputmode="numeric" autocomplete="off" required>
+      <label class="check"><input id="ragree" type="checkbox" required>
+        <span>I have read the <a href="/privacy" target="_blank">privacy notice</a> and agree.</span></label>
       <button class="full" type="submit">Create driver account</button>
       <p class="switch">Already have an account? <a href="#" id="toLogin">Log in</a></p>
     </form>
@@ -55,12 +57,14 @@
       <div><strong id="reqCount">0</strong>requests</div>
       <div><strong id="comingCount">0</strong>on the way</div>
     </div>
+    <label class="check"><input id="soundOn" type="checkbox" checked><span>Sound and vibration when a new passenger appears</span></label>
     <p id="gps" class="note"></p>
     <div id="list"></div>
   </section>
   <p id="err" class="error" role="alert"></p>
 </main>
 
+<script src="site.js"></script>
 <script>
 var pin = sessionStorage.getItem('pin') || '', mode = 'gate', timer = null, pos = null;
 var $ = function (id) { return document.getElementById(id); };
@@ -88,6 +92,7 @@ function setMode(m) {
 }
 
 function start() {
+  seen = null;
   clearInterval(timer);
   $('err').textContent = '';
   fetch('/api/me').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
@@ -127,6 +132,7 @@ function load() {
       $('gps').textContent = (pos ? 'Waiting passengers are sorted by distance from you. Times are estimates for rural roads. ' : 'Your location is off, so distances are not shown. ')
         + (x.d.mode === 'view' ? 'You can look only. Log in above to tell a passenger you are on your way.' : '');
       render(x.d);
+      alertNew(x.d);
     }).catch(function () { $('err').textContent = 'No connection. Trying again...'; });
   });
 }
@@ -156,14 +162,18 @@ function render(d) {
     c.appendChild(el('h3', '', r.name + ': ' + r.people + (r.people === 1 ? ' person' : ' people')));
     if (coming) c.appendChild(el('div', 'badge', r.mine ? 'You are on your way to them' : 'Driver ' + r.driverName + ' is on the way'));
     if (r.km !== undefined) c.appendChild(el('div', 'eta', r.km + ' km away, about ' + r.minutes + ' min'));
+    if (full && r.place && (!coming || r.mine)) c.appendChild(el('div', '', 'Location: ' + r.place));
+    if (full && r.hasGps === false && (!coming || r.mine)) c.appendChild(el('div', 'note', 'No GPS from this passenger. Call to confirm where they are.'));
     c.appendChild(el('div', 'note', 'Waiting ' + r.waitedMin + ' min' + (r.dest ? ' | Going to: ' + r.dest : '')));
 
     var row = el('div', 'row');
     if (full && (!coming || r.mine)) {
-      var map = el('a', 'btn plain', 'Open map');
-      map.href = 'https://www.google.com/maps/dir/?api=1&destination=' + r.lat + ',' + r.lng;
-      map.target = '_blank'; map.rel = 'noopener';
-      row.appendChild(map);
+      if (r.hasGps !== false) {
+        var map = el('a', 'btn plain', 'Open map');
+        map.href = 'https://www.google.com/maps/dir/?api=1&destination=' + r.lat + ',' + r.lng;
+        map.target = '_blank'; map.rel = 'noopener';
+        row.appendChild(map);
+      }
       if (r.phone) { var call = el('a', 'btn plain', 'Call'); call.href = 'tel:' + r.phone.replace(/[^0-9+]/g, ''); row.appendChild(call); }
     }
     if (full && !coming) row.appendChild(button("I'm on my way", 'go', function () { act('/api/coming', r.id, true); }));
@@ -174,6 +184,28 @@ function render(d) {
     if (row.children.length) c.appendChild(row);
     list.appendChild(c);
   });
+}
+
+// sound + vibration when a new passenger appears (browsers only allow sound after a tap, so we unlock it on the first tap)
+var seen = null, audio = null;
+function unlockAudio() {
+  try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); if (audio.state === 'suspended') audio.resume(); } catch (e) {}
+}
+document.addEventListener('click', unlockAudio);
+function beep() {
+  if (!audio) return;
+  [0, 0.3].forEach(function (t) {
+    var o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = 880; g.gain.value = 0.2; o.connect(g); g.connect(audio.destination);
+    o.start(audio.currentTime + t); o.stop(audio.currentTime + t + 0.2);
+  });
+}
+function alertNew(d) {
+  var ids = d.requests.filter(function (r) { return r.status === 'waiting'; }).map(function (r) { return r.id; });
+  document.title = (ids.length ? '(' + ids.length + ') ' : '') + 'Rural Taxi: driver';
+  var fresh = seen !== null && ids.some(function (id) { return seen.indexOf(id) < 0; });
+  seen = ids;
+  if (fresh && $('soundOn').checked) { beep(); if (navigator.vibrate) navigator.vibrate([200, 100, 200]); }
 }
 
 $('pinBtn').onclick = function () {
@@ -193,7 +225,7 @@ $('loginForm').onsubmit = function (e) {
 
 $('regForm').onsubmit = function (e) {
   e.preventDefault(); $('authErr').textContent = '';
-  post('/api/driver/register', { name: $('rname').value, phone: $('rphone').value, password: $('rpw').value, pin: $('rpin').value }).then(function (d) {
+  post('/api/driver/register', { name: $('rname').value, phone: $('rphone').value, password: $('rpw').value, pin: $('rpin').value, agree: '1' }).then(function (d) {
     if (d.error) { $('authErr').textContent = d.error; return; }
     $('rpw').value = ''; start();
   }).catch(function () { $('authErr').textContent = 'No connection. Try again.'; });
