@@ -22,6 +22,10 @@
     <button id="locBtn" class="plain full" type="button">Use my location</button>
     <p id="locMsg" class="note">Your location is only shown to taxi drivers.</p>
 
+    <label for="place">Or type where you are (village, landmark, stop)</label>
+    <input id="place" maxlength="100">
+    <p class="note">If your phone cannot find your location, typing where you are is enough.</p>
+
     <button id="sendBtn" class="full" type="button">Request taxi</button>
     <p id="err" class="error" role="alert"></p>
   </section>
@@ -35,9 +39,11 @@
     <button id="newBtn" class="plain full hidden" type="button">Make a new request</button>
   </section>
 
+  <p class="note">Tip: in your browser menu choose "Add to Home screen" to open Rural Taxi like an app.</p>
   <button id="logoutBtn" class="link" type="button">Log out</button>
 </main>
 
+<script src="site.js"></script>
 <script>
 var lat = null, lng = null, timer = null, reqId = null;
 var $ = function (id) { return document.getElementById(id); };
@@ -57,19 +63,19 @@ function show(view) {
 
 $('locBtn').onclick = function () {
   $('locMsg').textContent = 'Finding you...';
-  if (!navigator.geolocation) { $('locMsg').textContent = 'This phone cannot share its location.'; return; }
+  if (!navigator.geolocation) { $('locMsg').textContent = 'This phone cannot share its location. Type where you are below.'; return; }
   navigator.geolocation.getCurrentPosition(function (pos) {
     lat = pos.coords.latitude; lng = pos.coords.longitude;
     $('locMsg').textContent = 'Location found (accurate to about ' + Math.round(pos.coords.accuracy) + ' m).';
     $('locMsg').className = 'note ok';
   }, function () {
-    $('locMsg').textContent = 'Could not get your location. Allow location access in your browser and try again.';
+    $('locMsg').textContent = 'Could not get your location. Allow location access, or type where you are below.';
   }, { enableHighAccuracy: true, timeout: 20000 });
 };
 
 $('sendBtn').onclick = function () {
   $('err').textContent = '';
-  var body = new URLSearchParams({ people: $('people').value, dest: $('dest').value, lat: lat, lng: lng });
+  var body = new URLSearchParams({ people: $('people').value, dest: $('dest').value, place: $('place').value, lat: lat, lng: lng });
   api('/api/request', { method: 'POST', body: body })
     .then(function (d) {
       if (d.error) { $('err').textContent = d.error; return; }
