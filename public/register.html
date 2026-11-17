@@ -26,12 +26,16 @@
     <label for="pw2">Repeat password</label>
     <input id="pw2" type="password" autocomplete="new-password" minlength="8" maxlength="100" required>
 
+    <label class="check"><input id="agree" type="checkbox" required>
+      <span>I have read the <a href="/privacy" target="_blank">privacy notice</a> and agree.</span></label>
+
     <button class="full" type="submit">Create account</button>
     <p id="err" class="error" role="alert"></p>
   </form>
   <p class="switch">Already have an account? <a href="/login">Log in</a></p>
 </main>
 
+<script src="site.js"></script>
 <script>
 var $ = function (id) { return document.getElementById(id); };
 
@@ -42,7 +46,7 @@ $('f').onsubmit = function (e) {
   $('err').textContent = '';
   if ($('pw').value !== $('pw2').value) { $('err').textContent = 'The two passwords do not match.'; return; }
   fetch('/api/register', { method: 'POST', body: new URLSearchParams({
-      name: $('name').value, phone: $('phone').value, password: $('pw').value }) })
+      name: $('name').value, phone: $('phone').value, password: $('pw').value, agree: '1' }) })
     .then(function (r) { return r.json(); })
     .then(function (d) {
       if (d.error) { $('err').textContent = d.error; return; }
