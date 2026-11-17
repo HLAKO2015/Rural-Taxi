@@ -27,7 +27,7 @@ public class Server {
     static Connection db;
 
     record Req(long id, String name, String phone, int people, String dest, double lat, double lng,
-               long created, double km, String status, long driverId, String driverName) {}
+               long created, double km, String status, long driverId, String driverName, String place) {}
 
     static class Err extends Exception {
         final int code;
@@ -61,6 +61,7 @@ public class Server {
                 "ALTER TABLE requests ADD COLUMN driver_phone TEXT",
                 "ALTER TABLE requests ADD COLUMN coming_at INTEGER",
                 "ALTER TABLE requests ADD COLUMN eta_min INTEGER",
+                "ALTER TABLE requests ADD COLUMN place TEXT",
                 "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'passenger'" }) {
                 try { s.execute(alter); } catch (SQLException ignore) { }
             }
@@ -85,6 +86,8 @@ public class Server {
         srv.createContext("/api/release",         ex -> api(ex, true, Server::release));
         // admin (password from ADMIN_PASSWORD)
         srv.createContext("/api/admin/data",      ex -> api(ex, true, Server::adminData));
+        srv.createContext("/api/admin/reset",     ex -> api(ex, true, Server::adminReset));
+        srv.createContext("/api/admin/remove",    ex -> api(ex, true, Server::adminRemove));
         srv.createContext("/", Server::staticFile);
         srv.setExecutor(Executors.newFixedThreadPool(4)); // small and light
         srv.start();
@@ -106,6 +109,7 @@ public class Server {
         String rl = "reg:" + p.get("_ip");
         if (tooMany(rl, 5, 600)) throw new Err(429, "Too many sign-ups from this connection. Try again in a few minutes.");
         record(rl);
+        if (!"1".equals(p.get("agree"))) throw new Err(400, "Please accept the privacy notice.");
         String name = clean(p.get("name"), 60);
         String phone = normPhone(p.get("phone"));
         String pw = p.get("password") == null ? "" : p.get("password");
@@ -207,10 +211,12 @@ public class Server {
         record(rl);
         String dest = clean(p.get("dest"), 80);
         double lat = num(p.get("lat")), lng = num(p.get("lng"));
+        String place = clean(p.get("place"), 100);
         int people = (int) num(p.get("people"));
         if (people < 1 || people > 15) throw new Err(400, "Passengers must be between 1 and 15.");
-        if (Double.isNaN(lat) || Double.isNaN(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180)
-            throw new Err(400, "Location missing. Tap 'Use my location'.");
+        boolean gps = !Double.isNaN(lat) && !Double.isNaN(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat == 0 && lng == 0);
+        if (!gps) { lat = 0; lng = 0; }   // 0,0 means "no GPS"
+        if (!gps && place.isEmpty()) throw new Err(400, "Tap 'Use my location' or type where you are.");
         long id;
         synchronized (db) {
             expire();
@@ -220,11 +226,11 @@ public class Server {
                 try (ResultSet r = c.executeQuery()) { r.next(); if (r.getInt(1) > 0) throw new Err(409, "You already have an open request. Cancel it first."); }
             }
             try (PreparedStatement ps = db.prepareStatement(
-                "INSERT INTO requests(name,phone,people,dest,lat,lng,created,user_id) VALUES(?,?,?,?,?,?,?,?)",
+                "INSERT INTO requests(name,phone,people,dest,lat,lng,created,user_id,place) VALUES(?,?,?,?,?,?,?,?,?)",
                 Statement.RETURN_GENERATED_KEYS)) {
                 ps.setString(1, p.get("_uname")); ps.setString(2, p.get("_uphone")); ps.setInt(3, people);
                 ps.setString(4, dest); ps.setDouble(5, lat); ps.setDouble(6, lng);
-                ps.setLong(7, now()); ps.setLong(8, uid);
+                ps.setLong(7, now()); ps.setLong(8, uid); ps.setString(9, place);
                 ps.executeUpdate();
                 try (ResultSet k = ps.getGeneratedKeys()) { k.next(); id = k.getLong(1); }
             }
@@ -307,17 +313,17 @@ public class Server {
         synchronized (db) {
             expire();
             try (Statement s = db.createStatement();
-                 ResultSet r = s.executeQuery("SELECT id,name,phone,people,dest,lat,lng,created,status,driver_id,driver_name "
+                 ResultSet r = s.executeQuery("SELECT id,name,phone,people,dest,lat,lng,created,status,driver_id,driver_name,place "
                      + "FROM requests WHERE status IN ('waiting','coming') ORDER BY created")) {
                 while (r.next()) {
-                    double km = hasPos ? haversine(dlat, dlng, r.getDouble(6), r.getDouble(7)) * ROAD_FACTOR : -1;
+                    double km = hasPos && hasGps(r.getDouble(6), r.getDouble(7)) ? haversine(dlat, dlng, r.getDouble(6), r.getDouble(7)) * ROAD_FACTOR : -1;
                     Req q = new Req(r.getLong(1), r.getString(2), r.getString(3), r.getInt(4), r.getString(5),
-                        r.getDouble(6), r.getDouble(7), r.getLong(8), km, r.getString(9), r.getLong(10), r.getString(11));
+                        r.getDouble(6), r.getDouble(7), r.getLong(8), km, r.getString(9), r.getLong(10), r.getString(11), r.getString(12));
                     (q.status().equals("waiting") ? open : taken).add(q);
                 }
             }
         }
-        if (hasPos) open.sort(Comparator.comparingDouble(Req::km));
+        open.sort(Comparator.<Req>comparingDouble(q -> q.km() < 0 ? Double.MAX_VALUE : q.km()));   // no-GPS requests last
         int people = 0;
         StringBuilder sb = new StringBuilder("{\"mode\":\"" + (full ? "full" : "view") + "\",\"requests\":[");
         boolean first = true;
@@ -334,10 +340,13 @@ public class Server {
                   .append(",\"people\":").append(q.people())
                   .append(",\"dest\":\"").append(esc(q.dest())).append('"')
                   .append(",\"waitedMin\":").append((now() - q.created()) / 60);
-                if (full && (q.status().equals("waiting") || q.driverId() == myId))
-                            sb.append(",\"phone\":\"").append(esc(q.phone())).append('"')
-                            .append(",\"lat\":").append(q.lat()).append(",\"lng\":").append(q.lng());
-                if (hasPos) sb.append(",\"km\":").append(String.format(Locale.ROOT, "%.1f", q.km()))
+                if (full && (q.status().equals("waiting") || q.driverId() == myId)) {
+                    sb.append(",\"phone\":\"").append(esc(q.phone())).append('"')
+                      .append(",\"place\":\"").append(esc(q.place())).append('"')
+                      .append(",\"hasGps\":").append(hasGps(q.lat(), q.lng()));
+                    if (hasGps(q.lat(), q.lng())) sb.append(",\"lat\":").append(q.lat()).append(",\"lng\":").append(q.lng());
+                }
+                if (hasPos && q.km() >= 0) sb.append(",\"km\":").append(String.format(Locale.ROOT, "%.1f", q.km()))
                               .append(",\"minutes\":").append((int) Math.ceil(q.km() / AVG_SPEED_KMH * 60));
                 if (q.status().equals("coming"))
                     sb.append(",\"driverName\":\"").append(esc(q.driverName())).append('"')
@@ -363,7 +372,7 @@ public class Server {
                 try (ResultSet r = ps.executeQuery()) {
                     if (!r.next()) throw new Err(409, "That passenger is no longer waiting, or another driver is already on the way.");
                     pname = r.getString(1);
-                    if (!Double.isNaN(dlat) && !Double.isNaN(dlng))
+                    if (!Double.isNaN(dlat) && !Double.isNaN(dlng) && hasGps(r.getDouble(2), r.getDouble(3)))
                         eta = (int) Math.ceil(haversine(dlat, dlng, r.getDouble(2), r.getDouble(3)) * ROAD_FACTOR / AVG_SPEED_KMH * 60);
                 }
             }
@@ -416,14 +425,7 @@ public class Server {
     // ---------- admin ----------
 
     static String adminData(Map<String, String> p) throws Exception {
-        if (ADMIN_PASSWORD.isEmpty()) throw new Err(403, "The admin page is not set up. Set ADMIN_PASSWORD on the server.");
-        String key = "adm:" + p.get("_ip");
-        if (tooMany(key, 10, 600)) throw new Err(429, "Too many wrong passwords. Try again in 10 minutes.");
-        String given = p.get("password") == null ? "" : p.get("password");
-        if (!MessageDigest.isEqual(ADMIN_PASSWORD.getBytes(StandardCharsets.UTF_8), given.getBytes(StandardCharsets.UTF_8))) {
-            record(key);
-            throw new Err(401, "Wrong admin password.");
-        }
+        checkAdmin(p);
         StringBuilder sb = new StringBuilder("{");
         synchronized (db) {
             expire();
@@ -441,7 +443,7 @@ public class Server {
                     boolean f = true;
                     while (r.next()) {
                         if (!f) sb.append(','); f = false;
-                        sb.append("{\"name\":\"").append(esc(r.getString(2))).append("\",\"phone\":\"").append(esc(r.getString(3)))
+                        sb.append("{\"id\":").append(r.getLong(1)).append(",\"name\":\"").append(esc(r.getString(2))).append("\",\"phone\":\"").append(esc(r.getString(3)))
                           .append("\",\"created\":").append(r.getLong(4)).append(",\"count\":").append(r.getInt(5)).append('}');
                     }
                 }
@@ -452,7 +454,7 @@ public class Server {
                     boolean f = true;
                     while (r.next()) {
                         if (!f) sb.append(','); f = false;
-                        sb.append("{\"name\":\"").append(esc(r.getString(2))).append("\",\"phone\":\"").append(esc(r.getString(3)))
+                        sb.append("{\"id\":").append(r.getLong(1)).append(",\"name\":\"").append(esc(r.getString(2))).append("\",\"phone\":\"").append(esc(r.getString(3)))
                           .append("\",\"created\":").append(r.getLong(4)).append(",\"count\":").append(r.getInt(5)).append('}');
                     }
                 }
@@ -461,6 +463,76 @@ public class Server {
             }
         }
         return sb.toString();
+    }
+
+    static void checkAdmin(Map<String, String> p) throws Err {
+        if (ADMIN_PASSWORD.isEmpty()) throw new Err(403, "The admin page is not set up. Set ADMIN_PASSWORD on the server.");
+        String key = "adm:" + p.get("_ip");
+        if (tooMany(key, 10, 600)) throw new Err(429, "Too many wrong passwords. Try again in 10 minutes.");
+        String given = p.get("password") == null ? "" : p.get("password");
+        if (!MessageDigest.isEqual(ADMIN_PASSWORD.getBytes(StandardCharsets.UTF_8), given.getBytes(StandardCharsets.UTF_8))) {
+            record(key);
+            throw new Err(401, "Wrong admin password.");
+        }
+    }
+
+    /** Admin sets a new password for a customer or driver (they are logged out everywhere). */
+    static String adminReset(Map<String, String> p) throws Exception {
+        checkAdmin(p);
+        long id = (long) num(p.get("id"));
+        String pw = p.get("newpassword") == null ? "" : p.get("newpassword");
+        if (pw.length() < 8 || pw.length() > 100) throw new Err(400, "The new password must be 8 to 100 characters.");
+        byte[] salt = new byte[16];
+        RNG.nextBytes(salt);
+        String hash = hashPw(pw, salt);
+        String name, role;
+        synchronized (db) {
+            try (PreparedStatement q = db.prepareStatement("SELECT name,role FROM users WHERE id=?")) {
+                q.setLong(1, id);
+                try (ResultSet r = q.executeQuery()) {
+                    if (!r.next()) throw new Err(404, "User not found.");
+                    name = r.getString(1); role = r.getString(2);
+                }
+            }
+            try (PreparedStatement ps = db.prepareStatement("UPDATE users SET salt=?, hash=? WHERE id=?")) {
+                ps.setString(1, Base64.getEncoder().encodeToString(salt)); ps.setString(2, hash); ps.setLong(3, id);
+                ps.executeUpdate();
+            }
+            try (PreparedStatement ps = db.prepareStatement("DELETE FROM sessions WHERE user_id=?")) {
+                ps.setLong(1, id); ps.executeUpdate();
+            }
+        }
+        log(role, id, name, "admin_reset_password", "by admin");
+        return "{\"ok\":true}";
+    }
+
+    /** Admin removes a customer or driver. Their personal details are wiped from old requests. */
+    static String adminRemove(Map<String, String> p) throws Exception {
+        checkAdmin(p);
+        long id = (long) num(p.get("id"));
+        String name, role;
+        synchronized (db) {
+            try (PreparedStatement q = db.prepareStatement("SELECT name,role FROM users WHERE id=?")) {
+                q.setLong(1, id);
+                try (ResultSet r = q.executeQuery()) {
+                    if (!r.next()) throw new Err(404, "User not found.");
+                    name = r.getString(1); role = r.getString(2);
+                }
+            }
+            String[] steps = role.equals("driver")
+                ? new String[] {   // passengers this driver was fetching go back to the queue
+                    "UPDATE requests SET status='waiting', driver_id=NULL, driver_name=NULL, driver_phone=NULL, coming_at=NULL, eta_min=NULL WHERE driver_id=? AND status='coming'",
+                    "UPDATE requests SET driver_id=NULL, driver_name='Removed driver', driver_phone='' WHERE driver_id=?" }
+                : new String[] {
+                    "UPDATE requests SET status='cancelled' WHERE user_id=? AND status IN ('waiting','coming')",
+                    "UPDATE requests SET user_id=NULL, name='Removed customer', phone='', place='' WHERE user_id=?" };
+            for (String sql : steps)
+                try (PreparedStatement ps = db.prepareStatement(sql)) { ps.setLong(1, id); ps.executeUpdate(); }
+            try (PreparedStatement ps = db.prepareStatement("DELETE FROM sessions WHERE user_id=?")) { ps.setLong(1, id); ps.executeUpdate(); }
+            try (PreparedStatement ps = db.prepareStatement("DELETE FROM users WHERE id=?")) { ps.setLong(1, id); ps.executeUpdate(); }
+        }
+        log(role, null, name, "admin_removed", "by admin");
+        return "{\"ok\":true}";
     }
 
     static int count(Statement s, String sql) throws SQLException {
@@ -621,6 +693,8 @@ public class Server {
         return ex.getRemoteAddress().getAddress().getHostAddress();
     }
 
+    static boolean hasGps(double lat, double lng) { return !(lat == 0 && lng == 0); }
+
     static double haversine(double lat1, double lon1, double lat2, double lon2) {
         double R = 6371, dLat = Math.toRadians(lat2 - lat1), dLon = Math.toRadians(lon2 - lon1);
         double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
@@ -695,6 +769,7 @@ public class Server {
         if (path.equals("/login")) path = "/login.html";
         if (path.equals("/register")) path = "/register.html";
         if (path.equals("/admin")) path = "/admin.html";
+        if (path.equals("/privacy")) path = "/privacy.html";
         Path base = Paths.get("public").toAbsolutePath().normalize();
         Path f = base.resolve("." + path).normalize();
         if (!f.startsWith(base) || !Files.isRegularFile(f)) {
