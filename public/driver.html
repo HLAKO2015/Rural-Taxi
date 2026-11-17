@@ -95,7 +95,7 @@ function start() {
   seen = null;
   clearInterval(timer);
   $('err').textContent = '';
-  fetch('/api/me').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+  fetch('/api/me?role=driver').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
     if (d && d.role === 'driver') { $('whoDriver').textContent = 'Logged in as ' + d.name; setMode('full'); begin(); }
     else if (pin) { setMode('view'); begin(); }
     else setMode('gate');
@@ -233,7 +233,7 @@ $('regForm').onsubmit = function (e) {
 
 $('logoutBtn').onclick = function () {
   clearInterval(timer);
-  fetch('/api/logout', { method: 'POST' }).finally(function () { sessionStorage.removeItem('pin'); pin = ''; location.reload(); });
+  fetch('/api/logout', { method: 'POST', body: new URLSearchParams({ role: 'driver' }) }).finally(function () { sessionStorage.removeItem('pin'); pin = ''; location.reload(); });
 };
 
 start();
