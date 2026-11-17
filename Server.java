@@ -685,6 +685,14 @@ public class Server {
         }
     }
 
+    // The passenger and the driver each get their own login cookie, so one browser can be logged in as both
+    // (for example a passenger tab and a driver tab side by side) without one replacing the other.
+    static boolean driverContext(String path, Map<String, String> p) {
+        return path.equals("/api/driver/register") || path.equals("/api/waiting") || path.equals("/api/coming")
+            || path.equals("/api/pickup") || path.equals("/api/release")
+            || "driver".equals(p.get("role"));          // used by login, logout and me
+    }
+
     static String cookie(HttpExchange ex, String name) {
         List<String> hs = ex.getRequestHeaders().get("Cookie");
         if (hs == null) return null;
@@ -765,7 +773,8 @@ public class Server {
                 p.putAll(parse(new String(ex.getRequestBody().readNBytes(4096), StandardCharsets.UTF_8)));
             p.keySet().removeIf(k -> k.startsWith("_"));   // internal keys can never come from the client
             p.put("_ip", clientIp(ex));
-            String tok = cookie(ex, "session");
+            String cname = driverContext(ex.getRequestURI().getPath(), p) ? "session_d" : "session_p";   // separate logins for passenger and driver
+            String tok = cookie(ex, cname);
             p.put("_tok", tok == null ? "" : tok);
             loadUser(p, tok);
             try {
@@ -774,7 +783,7 @@ public class Server {
                 String sc = p.get("_setcookie");
                 if (sc != null) {
                     boolean https = "https".equalsIgnoreCase(ex.getRequestHeaders().getFirst("X-Forwarded-Proto"));
-                    ex.getResponseHeaders().add("Set-Cookie", "session=" + sc + "; Path=/; HttpOnly; SameSite=Lax; Max-Age="
+                    ex.getResponseHeaders().add("Set-Cookie", cname + "=" + sc + "; Path=/; HttpOnly; SameSite=Lax; Max-Age="
                         + (sc.isEmpty() ? 0 : SESSION_SECONDS) + (https ? "; Secure" : ""));
                 }
             }
