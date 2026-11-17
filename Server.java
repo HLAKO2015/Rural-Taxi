@@ -66,6 +66,13 @@ public class Server {
                 try { s.execute(alter); } catch (SQLException ignore) { }
             }
         }
+        // Demo accounts for testers: created on every start-up if they do not exist yet (so a reset cannot remove them).
+        // Switch off with SEED_DEMO=false. Change the passwords with DEMO_PASSENGER_PASSWORD / DEMO_DRIVER_PASSWORD.
+        if (!"false".equalsIgnoreCase(System.getenv().getOrDefault("SEED_DEMO", "true"))) {
+            seedUser("Demo Passenger", "0000000001", System.getenv().getOrDefault("DEMO_PASSENGER_PASSWORD", "demo-passenger"), "passenger");
+            seedUser("Demo Driver", "0000000002", System.getenv().getOrDefault("DEMO_DRIVER_PASSWORD", "demo-driver"), "driver");
+            System.out.println("Demo accounts ready: passenger 0000000001 and driver 0000000002 (SEED_DEMO=false switches them off)");
+        }
         int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "8080"));
         HttpServer srv = HttpServer.create(new InetSocketAddress(port), 0);
         // accounts (passengers and drivers)
@@ -94,6 +101,24 @@ public class Server {
         System.out.println("Rural Taxi running on port " + port);
         if (PIN.equals("1234")) System.out.println("WARNING: default driver PIN in use. Set DRIVER_PIN before going public.");
         if (ADMIN_PASSWORD.isEmpty()) System.out.println("NOTE: admin page is switched off. Set ADMIN_PASSWORD to turn it on.");
+    }
+
+    static void seedUser(String name, String phone, String pw, String role) throws Exception {
+        synchronized (db) {
+            try (PreparedStatement q = db.prepareStatement("SELECT 1 FROM users WHERE phone=?")) {
+                q.setString(1, phone);
+                try (ResultSet r = q.executeQuery()) { if (r.next()) return; }
+            }
+            byte[] salt = new byte[16];
+            RNG.nextBytes(salt);
+            try (PreparedStatement ps = db.prepareStatement(
+                "INSERT INTO users(name,phone,salt,hash,created,role) VALUES(?,?,?,?,?,?)")) {
+                ps.setString(1, name); ps.setString(2, phone);
+                ps.setString(3, Base64.getEncoder().encodeToString(salt)); ps.setString(4, hashPw(pw, salt));
+                ps.setLong(5, now()); ps.setString(6, role);
+                ps.executeUpdate();
+            }
+        }
     }
 
     // ---------- accounts ----------
