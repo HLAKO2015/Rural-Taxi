@@ -71,3 +71,10 @@ p.switch { margin-top: 20px; }
 table { border-collapse: collapse; width: 100%; font-size: .9rem; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { background: var(--ink); color: #fff; position: sticky; top: 0; }
+
+/* demo banner, footer, consent checkbox, small buttons */
+.demo { background: var(--ink); color: #fff; text-align: center; font-size: .85rem; padding: 6px 10px; }
+.foot { text-align: center; font-size: .85rem; margin: 28px 0; }
+label.check { display: flex; gap: 10px; align-items: flex-start; font-weight: 400; }
+label.check input { width: auto; margin-top: 6px; }
+button.mini { margin: 0 6px 0 0; padding: 4px 8px; font-size: .85rem; }
