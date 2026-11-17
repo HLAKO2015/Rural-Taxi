@@ -27,12 +27,18 @@
       <div><strong id="sPicked">0</strong>picked up</div>
     </div>
     <div class="tabs" id="tabs"></div>
-    <p class="note"><span id="updated"></span> <button id="refreshBtn" class="link" type="button" style="margin:0 8px">Refresh</button><button id="outBtn" class="link" type="button" style="margin:0">Close admin</button></p>
+    <p class="note">
+      <span id="updated"></span>
+      <button id="refreshBtn" class="link" type="button" style="margin:0 8px">Refresh</button>
+      <button id="csvBtn" class="link" type="button" style="margin:0 8px">Download CSV</button>
+      <button id="outBtn" class="link" type="button" style="margin:0">Close admin</button>
+    </p>
     <div class="scroll"><table id="tbl"></table></div>
   </section>
   <p id="err" class="error" role="alert"></p>
 </main>
 
+<script src="site.js"></script>
 <script>
 var pw = sessionStorage.getItem('adminpw') || '', data = null, tab = 'customers', timer = null;
 var $ = function (id) { return document.getElementById(id); };
@@ -40,7 +46,8 @@ var $ = function (id) { return document.getElementById(id); };
 var EVENTS = {
   registered: 'Registered', login: 'Logged in', login_failed: 'Failed login', logout: 'Logged out',
   request_created: 'Requested a taxi', request_cancelled: 'Cancelled request',
-  on_the_way: 'On the way', picked_up: 'Picked up passenger', released: "Couldn't make it", pin_failed: 'Wrong PIN'
+  on_the_way: 'On the way', picked_up: 'Picked up passenger', released: "Couldn't make it", pin_failed: 'Wrong PIN',
+  admin_reset_password: 'Password reset by admin', admin_removed: 'Removed by admin'
 };
 var TABS = [
   ['customers', 'Customers'], ['drivers', 'Drivers'], ['customerLogs', 'Customer logs'], ['driverLogs', 'Driver logs']
@@ -48,24 +55,88 @@ var TABS = [
 
 function fmt(ts) { return new Date(ts * 1000).toLocaleString(); }
 
-function cell(tr, text, tag) { var c = document.createElement(tag || 'td'); c.textContent = text; tr.appendChild(c); }
+function adminPost(url, extra) {
+  var o = { password: pw };
+  Object.keys(extra || {}).forEach(function (k) { o[k] = extra[k]; });
+  return fetch(url, { method: 'POST', body: new URLSearchParams(o) }).then(function (r) { return r.json(); });
+}
+
+// what the current tab shows (also used for the CSV download)
+function tableData() {
+  if (tab === 'customers' || tab === 'drivers') {
+    return {
+      heads: ['Name', 'Phone', 'Registered', tab === 'customers' ? 'Requests' : 'Pickups'],
+      rows: data[tab].map(function (r) { return [r.name, r.phone, fmt(r.created), String(r.count)]; }),
+      users: data[tab]
+    };
+  }
+  return {
+    heads: ['Time', tab === 'customerLogs' ? 'Customer' : 'Driver', 'Event', 'Details'],
+    rows: data[tab].map(function (r) { return [fmt(r.ts), r.who || '-', EVENTS[r.action] || r.action, r.detail]; })
+  };
+}
+
+function cell(tr, text, tag) { var c = document.createElement(tag || 'td'); c.textContent = text; tr.appendChild(c); return c; }
+
+function miniButton(label, onclick, cls) {
+  var b = document.createElement('button');
+  b.type = 'button'; b.className = 'mini ' + (cls || 'plain'); b.textContent = label; b.onclick = onclick;
+  return b;
+}
 
 function draw() {
   var t = $('tbl'); t.textContent = '';
-  var heads, rows;
-  if (tab === 'customers' || tab === 'drivers') {
-    heads = ['Name', 'Phone', 'Registered', tab === 'customers' ? 'Requests' : 'Pickups'];
-    rows = data[tab].map(function (r) { return [r.name, r.phone, fmt(r.created), String(r.count)]; });
-  } else {
-    heads = ['Time', tab === 'customerLogs' ? 'Customer' : 'Driver', 'Event', 'Details'];
-    rows = data[tab].map(function (r) { return [fmt(r.ts), r.who || '-', EVENTS[r.action] || r.action, r.detail]; });
-  }
+  var td = tableData();
   var hr = document.createElement('tr');
-  heads.forEach(function (h) { cell(hr, h, 'th'); });
+  td.heads.forEach(function (h) { cell(hr, h, 'th'); });
+  if (td.users) cell(hr, 'Actions', 'th');
   t.appendChild(hr);
-  if (!rows.length) { var e = document.createElement('tr'); cell(e, 'Nothing here yet.'); t.appendChild(e); }
-  rows.forEach(function (r) { var tr = document.createElement('tr'); r.forEach(function (v) { cell(tr, v); }); t.appendChild(tr); });
+  if (!td.rows.length) { var e = document.createElement('tr'); cell(e, 'Nothing here yet.'); t.appendChild(e); }
+  td.rows.forEach(function (r, i) {
+    var tr = document.createElement('tr');
+    r.forEach(function (v) { cell(tr, v); });
+    if (td.users) {
+      var u = td.users[i], c = cell(tr, '');
+      c.appendChild(miniButton('Reset password', function () { resetPw(u); }));
+      c.appendChild(miniButton('Remove', function () { removeUser(u); }, 'danger'));
+    }
+    t.appendChild(tr);
+  });
   Array.prototype.forEach.call($('tabs').children, function (b) { b.classList.toggle('on', b.dataset.tab === tab); });
+}
+
+function resetPw(u) {
+  var np = prompt('New password for ' + u.name + ' (at least 8 characters).\nTell them the new password yourself, for example by phone.');
+  if (!np) return;
+  adminPost('/api/admin/reset', { id: u.id, newpassword: np }).then(function (d) {
+    alert(d.error || 'Done. ' + u.name + ' was logged out and can log in with the new password.');
+  }).catch(function () { alert('No connection.'); });
+}
+
+function removeUser(u) {
+  if (!confirm('Remove ' + u.name + ' (' + u.phone + ')?\nTheir name and phone are wiped from past requests. This cannot be undone.')) return;
+  adminPost('/api/admin/remove', { id: u.id }).then(function (d) {
+    if (d.error) alert(d.error);
+    load();
+  }).catch(function () { alert('No connection.'); });
+}
+
+// CSV for Excel: quotes escaped, UTF-8 marker added, cells that start with = + - @ are made safe
+function csvCell(v) {
+  v = String(v);
+  if (/^[=+\-@\t\r]/.test(v)) v = "'" + v;
+  return '"' + v.replace(/"/g, '""') + '"';
+}
+
+function downloadCsv() {
+  var td = tableData();
+  var lines = [td.heads].concat(td.rows).map(function (r) { return r.map(csvCell).join(','); });
+  var blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'rural-taxi-' + tab + '-' + new Date().toISOString().slice(0, 10) + '.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
 }
 
 function buildTabs() {
@@ -79,18 +150,15 @@ function buildTabs() {
 }
 
 function load() {
-  fetch('/api/admin/data', { method: 'POST', body: new URLSearchParams({ password: pw }) })
-    .then(function (r) { return r.json().then(function (d) { return { status: r.status, d: d }; }); })
-    .then(function (x) {
-      if (x.d.error) { close_(x.d.error); return; }
-      data = x.d; $('err').textContent = '';
-      $('loginBox').classList.add('hidden'); $('dash').classList.remove('hidden');
-      $('sCustomers').textContent = data.stats.customers; $('sDrivers').textContent = data.stats.drivers;
-      $('sWaiting').textContent = data.stats.waiting; $('sComing').textContent = data.stats.coming; $('sPicked').textContent = data.stats.pickedUp;
-      $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
-      draw();
-    })
-    .catch(function () { $('err').textContent = 'No connection.'; });
+  adminPost('/api/admin/data').then(function (d) {
+    if (d.error) { close_(d.error); return; }
+    data = d; $('err').textContent = '';
+    $('loginBox').classList.add('hidden'); $('dash').classList.remove('hidden');
+    $('sCustomers').textContent = d.stats.customers; $('sDrivers').textContent = d.stats.drivers;
+    $('sWaiting').textContent = d.stats.waiting; $('sComing').textContent = d.stats.coming; $('sPicked').textContent = d.stats.pickedUp;
+    $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
+    draw();
+  }).catch(function () { $('err').textContent = 'No connection.'; });
 }
 
 function close_(msg) {
@@ -104,6 +172,7 @@ function open_() { buildTabs(); load(); clearInterval(timer); timer = setInterva
 $('loginBtn').onclick = function () { pw = $('pw').value; sessionStorage.setItem('adminpw', pw); open_(); };
 $('pw').onkeydown = function (e) { if (e.key === 'Enter') $('loginBtn').onclick(); };
 $('refreshBtn').onclick = load;
+$('csvBtn').onclick = downloadCsv;
 $('outBtn').onclick = function () { close_(''); };
 
 if (pw) open_();
