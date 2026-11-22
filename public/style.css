@@ -78,3 +78,10 @@ th { background: var(--ink); color: #fff; position: sticky; top: 0; }
 label.check { display: flex; gap: 10px; align-items: flex-start; font-weight: 400; }
 label.check input { width: auto; margin-top: 6px; }
 button.mini { margin: 0 6px 0 0; padding: 4px 8px; font-size: .85rem; }
+
+/* review stars, add-driver form */
+.stars { display: flex; gap: 6px; margin: 8px 0; }
+.stars button { margin: 0; padding: 6px 12px; font-size: 1.6rem; background: #fff; }
+.stars button.on { background: var(--taxi); }
+#addForm { border: 2px solid var(--ink); background: #fff; padding: 4px 14px 14px; margin: 12px 0; }
+#addForm h3 { margin: 12px 0 0; }
