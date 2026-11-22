@@ -31,11 +31,23 @@
   </section>
 
   <section id="waitView" class="hidden">
-    <h2>Request sent</h2>
+    <h2>Your taxi</h2>
     <p id="state" class="ok"></p>
     <a id="callDriver" class="btn full hidden" href="#">Call your driver</a>
-    <p class="note">Keep this page open. It updates by itself.</p>
+    <p class="note" id="keepOpen">Keep this page open. It updates by itself.</p>
     <button id="cancelBtn" class="danger full" type="button">Cancel request</button>
+
+    <div id="reviewBox" class="hidden">
+      <h3 id="reviewTitle">How was your trip?</h3>
+      <div class="stars" id="stars" role="group" aria-label="Rating out of 5"></div>
+      <label for="comment">Comment (optional)</label>
+      <input id="comment" maxlength="300">
+      <button id="sendReview" class="full" type="button">Send review</button>
+      <button id="skipReview" class="plain full" type="button">Skip</button>
+      <p class="note">Only the Taxi Association can read your review. The driver cannot.</p>
+      <p id="reviewErr" class="error" role="alert"></p>
+    </div>
+
     <button id="newBtn" class="plain full hidden" type="button">Make a new request</button>
   </section>
 
@@ -45,7 +57,7 @@
 
 <script src="site.js"></script>
 <script>
-var lat = null, lng = null, timer = null, reqId = null;
+var lat = null, lng = null, timer = null, reqId = null, stars = 0;
 var $ = function (id) { return document.getElementById(id); };
 
 // every call goes through here: if the login has ended we go to the login page
@@ -88,7 +100,9 @@ function watch(id) {
   reqId = id;
   show('wait');
   $('cancelBtn').classList.remove('hidden');
+  $('keepOpen').classList.remove('hidden');
   $('newBtn').classList.add('hidden');
+  $('reviewBox').classList.add('hidden');
   function poll() {
     api('/api/status?id=' + id).then(function (d) {
       var s = d.status, msg = '';
@@ -106,7 +120,12 @@ function watch(id) {
       $('state').textContent = msg;
       $('callDriver').classList.toggle('hidden', s !== 'coming' || !d.driverPhone);
       if (s !== 'coming') document.title = 'Rural Taxi: request a taxi';
-      if (s !== 'waiting' && s !== 'coming') { clearInterval(timer); $('cancelBtn').classList.add('hidden'); $('newBtn').classList.remove('hidden'); }
+      if (s !== 'waiting' && s !== 'coming') {
+        clearInterval(timer);
+        $('cancelBtn').classList.add('hidden'); $('keepOpen').classList.add('hidden');
+        if (s === 'picked_up' && d.driverName && !d.reviewed) showReview(d.driverName);
+        else $('newBtn').classList.remove('hidden');
+      }
     }).catch(function (e) { if (e.message !== 'auth') $('state').textContent = 'No signal. Trying again...'; });
   }
   poll();
@@ -114,10 +133,52 @@ function watch(id) {
   timer = setInterval(poll, 10000);
 }
 
+// ---- review the driver after being picked up ----
+function paintStars() {
+  Array.prototype.forEach.call($('stars').children, function (b, i) {
+    b.textContent = i < stars ? '\u2605' : '\u2606';
+    b.classList.toggle('on', i < stars);
+  });
+}
+(function () {
+  for (var i = 1; i <= 5; i++) (function (n) {
+    var b = document.createElement('button');
+    b.type = 'button'; b.setAttribute('aria-label', n + (n === 1 ? ' star' : ' stars'));
+    b.onclick = function () { stars = n; paintStars(); };
+    $('stars').appendChild(b);
+  })(i);
+  paintStars();
+})();
+
+function showReview(driverName) {
+  stars = 0; paintStars();
+  $('comment').value = ''; $('reviewErr').textContent = '';
+  $('reviewTitle').textContent = 'How was your trip with ' + driverName + '?';
+  $('reviewBox').classList.remove('hidden');
+}
+
+function doneReviewing() {
+  $('reviewBox').classList.add('hidden');
+  $('newBtn').classList.remove('hidden');
+}
+
+$('sendReview').onclick = function () {
+  $('reviewErr').textContent = '';
+  api('/api/review', { method: 'POST', body: new URLSearchParams({ id: reqId, stars: stars, comment: $('comment').value }) })
+    .then(function (d) {
+      if (d.error) { $('reviewErr').textContent = d.error; return; }
+      $('state').textContent = 'Thank you for your review.';
+      doneReviewing();
+    })
+    .catch(function (e) { if (e.message !== 'auth') $('reviewErr').textContent = 'No connection. Try again.'; });
+};
+$('skipReview').onclick = doneReviewing;
+
 $('cancelBtn').onclick = function () {
   api('/api/cancel?id=' + reqId, { method: 'POST' }).catch(function () {});
   $('state').textContent = 'Request cancelled.';
   clearInterval(timer);
+  $('callDriver').classList.add('hidden');
   $('cancelBtn').classList.add('hidden'); $('newBtn').classList.remove('hidden');
 };
 
@@ -127,9 +188,8 @@ $('logoutBtn').onclick = function () {
   fetch('/api/logout', { method: 'POST' }).finally(function () { location.href = '/login'; });
 };
 
-// start: who is logged in, and do they already have a request waiting?
+// start: who is logged in, and do they have a request open (or a trip to review)?
 api('/api/me').then(function (d) {
-  if (d.role === 'driver') { location.href = '/driver'; throw new Error('auth'); }
   $('who').textContent = 'Hello, ' + d.name + '. Request a taxi.';
   return api('/api/mine');
 }).then(function (d) {
