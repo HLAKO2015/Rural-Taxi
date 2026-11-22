@@ -12,46 +12,9 @@
   <p>People waiting for a taxi right now.</p>
 </header>
 <main>
-  <p id="topbar" class="who hidden"><span id="whoDriver"></span><button id="logoutBtn" class="link" type="button">Log out</button></p>
+  <p class="who"><span id="whoDriver"></span><button id="logoutBtn" class="link" type="button">Log out</button></p>
 
-  <!-- step 1: the PIN lets you look, nothing more -->
-  <section id="gate">
-    <label for="pin">Driver PIN</label>
-    <input id="pin" type="password" inputmode="numeric" autocomplete="off">
-    <button id="pinBtn" class="full" type="button">Show waiting passengers</button>
-    <p class="note">The PIN is for looking only. To tell a passenger you are on your way, log in with your driver account.</p>
-  </section>
-
-  <!-- step 2: log in (or create a driver account) to take a passenger -->
-  <section id="authBox">
-    <h2 id="authTitle">Driver login</h2>
-    <form id="loginForm">
-      <label for="lphone">Phone number</label>
-      <input id="lphone" type="tel" inputmode="tel" autocomplete="username" maxlength="20" required>
-      <label for="lpw">Password</label>
-      <input id="lpw" type="password" autocomplete="current-password" maxlength="100" required>
-      <button class="full" type="submit">Log in</button>
-      <p class="switch">New driver? <a href="#" id="toReg">Create an account</a></p>
-    </form>
-    <form id="regForm" class="hidden">
-      <label for="rname">Your name</label>
-      <input id="rname" autocomplete="name" maxlength="60" required>
-      <label for="rphone">Phone number</label>
-      <input id="rphone" type="tel" inputmode="tel" autocomplete="username" maxlength="20" required>
-      <p class="note">Passengers will see your name and this number when you are on your way.</p>
-      <label for="rpw">Password (at least 8 characters)</label>
-      <input id="rpw" type="password" autocomplete="new-password" minlength="8" maxlength="100" required>
-      <label for="rpin">Driver PIN</label>
-      <input id="rpin" type="password" inputmode="numeric" autocomplete="off" required>
-      <label class="check"><input id="ragree" type="checkbox" required>
-        <span>I have read the <a href="/privacy" target="_blank">privacy notice</a> and agree.</span></label>
-      <button class="full" type="submit">Create driver account</button>
-      <p class="switch">Already have an account? <a href="#" id="toLogin">Log in</a></p>
-    </form>
-    <p id="authErr" class="error" role="alert"></p>
-  </section>
-
-  <section id="listView" class="hidden">
+  <section id="listView">
     <div class="totals">
       <div><strong id="peopleCount">0</strong>people waiting</div>
       <div><strong id="reqCount">0</strong>requests</div>
@@ -66,7 +29,7 @@
 
 <script src="site.js"></script>
 <script>
-var pin = sessionStorage.getItem('pin') || '', mode = 'gate', timer = null, pos = null;
+var timer = null, pos = null, seen = null, audio = null;
 var $ = function (id) { return document.getElementById(id); };
 
 function el(tag, cls, text) {
@@ -80,29 +43,16 @@ function post(url, data) {
   return fetch(url, { method: 'POST', body: new URLSearchParams(data) }).then(function (r) { return r.json(); });
 }
 
-// gate = nothing yet, view = PIN (look only), full = logged-in driver
-function setMode(m) {
-  mode = m;
-  $('gate').classList.toggle('hidden', m !== 'gate');
-  $('authBox').classList.toggle('hidden', m === 'full');
-  $('listView').classList.toggle('hidden', m === 'gate');
-  $('topbar').classList.toggle('hidden', m !== 'full');
-  $('authTitle').textContent = m === 'view' ? 'Log in to say you are on your way' : 'Driver login';
-  $('rpin').value = pin;
-}
-
 function start() {
-  seen = null;
-  clearInterval(timer);
-  $('err').textContent = '';
-  fetch('/api/me?role=driver').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
-    if (d && d.role === 'driver') { $('whoDriver').textContent = 'Logged in as ' + d.name; setMode('full'); begin(); }
-    else if (pin) { setMode('view'); begin(); }
-    else setMode('gate');
-  }).catch(function () { setMode(pin ? 'view' : 'gate'); $('err').textContent = 'No connection.'; });
+  fetch('/api/me?role=driver').then(function (r) {
+    if (!r.ok) { location.href = '/login'; return null; }
+    return r.json();
+  }).then(function (d) {
+    if (!d) return;
+    $('whoDriver').textContent = 'Logged in as ' + d.name;
+    load(); timer = setInterval(load, 10000);
+  }).catch(function () { $('err').textContent = 'No connection.'; });
 }
-
-function begin() { load(); timer = setInterval(load, 10000); }
 
 function getPos(done) {
   if (!navigator.geolocation) { done(); return; }
@@ -114,32 +64,27 @@ function getPos(done) {
 function load() {
   getPos(function () {
     var q = [];
-    if (mode === 'view') q.push('pin=' + encodeURIComponent(pin));
     if (pos) { q.push('lat=' + pos.lat); q.push('lng=' + pos.lng); }
     fetch('/api/waiting?' + q.join('&')).then(function (r) {
       return r.json().then(function (d) { return { status: r.status, d: d }; });
     }).then(function (x) {
-      if (x.status === 401 || x.status === 429) {
-        if (mode === 'full') { start(); return; }
-        clearInterval(timer); sessionStorage.removeItem('pin'); pin = '';
-        setMode('gate'); $('err').textContent = x.d.error; return;
-      }
+      if (x.status === 401 || x.status === 403) { location.href = '/login'; return; }
       if (x.d.error) { $('err').textContent = x.d.error; return; }
       $('err').textContent = '';
       $('peopleCount').textContent = x.d.peopleCount;
       $('reqCount').textContent = x.d.requestCount;
       $('comingCount').textContent = x.d.comingCount;
-      $('gps').textContent = (pos ? 'Waiting passengers are sorted by distance from you. Times are estimates for rural roads. ' : 'Your location is off, so distances are not shown. ')
-        + (x.d.mode === 'view' ? 'You can look only. Log in above to tell a passenger you are on your way.' : '');
+      $('gps').textContent = pos ? 'Waiting passengers are sorted by distance from you. Times are estimates for rural roads.'
+                                 : 'Your location is off, so distances are not shown. Allow location access to see them.';
       render(x.d);
       alertNew(x.d);
     }).catch(function () { $('err').textContent = 'No connection. Trying again...'; });
   });
 }
 
-function act(url, id, extra) {
+function act(url, id, withPos) {
   var data = { id: id };
-  if (extra && pos) { data.lat = pos.lat; data.lng = pos.lng; }
+  if (withPos && pos) { data.lat = pos.lat; data.lng = pos.lng; }
   post(url, data).then(function (d) {
     $('err').textContent = d.error || '';
     load();
@@ -153,7 +98,7 @@ function button(label, cls, onclick) {
 }
 
 function render(d) {
-  var list = $('list'), full = d.mode === 'full';
+  var list = $('list');
   list.textContent = '';
   if (!d.requests.length) { list.appendChild(el('p', 'note', 'Nobody is waiting right now. This page refreshes every 10 seconds.')); return; }
   d.requests.forEach(function (r) {
@@ -162,13 +107,13 @@ function render(d) {
     c.appendChild(el('h3', '', r.name + ': ' + r.people + (r.people === 1 ? ' person' : ' people')));
     if (coming) c.appendChild(el('div', 'badge', r.mine ? 'You are on your way to them' : 'Driver ' + r.driverName + ' is on the way'));
     if (r.km !== undefined) c.appendChild(el('div', 'eta', r.km + ' km away, about ' + r.minutes + ' min'));
-    if (full && r.place && (!coming || r.mine)) c.appendChild(el('div', '', 'Location: ' + r.place));
-    if (full && r.hasGps === false && (!coming || r.mine)) c.appendChild(el('div', 'note', 'No GPS from this passenger. Call to confirm where they are.'));
+    if (r.place) c.appendChild(el('div', '', 'Location: ' + r.place));
+    if (r.hasGps === false) c.appendChild(el('div', 'note', 'No GPS from this passenger. Call to confirm where they are.'));
     c.appendChild(el('div', 'note', 'Waiting ' + r.waitedMin + ' min' + (r.dest ? ' | Going to: ' + r.dest : '')));
 
     var row = el('div', 'row');
-    if (full && (!coming || r.mine)) {
-      if (r.hasGps !== false) {
+    if (!coming || r.mine) {
+      if (r.hasGps) {
         var map = el('a', 'btn plain', 'Open map');
         map.href = 'https://www.google.com/maps/dir/?api=1&destination=' + r.lat + ',' + r.lng;
         map.target = '_blank'; map.rel = 'noopener';
@@ -176,8 +121,8 @@ function render(d) {
       }
       if (r.phone) { var call = el('a', 'btn plain', 'Call'); call.href = 'tel:' + r.phone.replace(/[^0-9+]/g, ''); row.appendChild(call); }
     }
-    if (full && !coming) row.appendChild(button("I'm on my way", 'go', function () { act('/api/coming', r.id, true); }));
-    if (full && coming && r.mine) {
+    if (!coming) row.appendChild(button("I'm on my way", 'go', function () { act('/api/coming', r.id, true); }));
+    if (coming && r.mine) {
       row.appendChild(button('Picked up', 'go', function () { act('/api/pickup', r.id); }));
       row.appendChild(button("Can't make it", 'danger', function () { act('/api/release', r.id); }));
     }
@@ -187,7 +132,6 @@ function render(d) {
 }
 
 // sound + vibration when a new passenger appears (browsers only allow sound after a tap, so we unlock it on the first tap)
-var seen = null, audio = null;
 function unlockAudio() {
   try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); if (audio.state === 'suspended') audio.resume(); } catch (e) {}
 }
@@ -208,32 +152,9 @@ function alertNew(d) {
   if (fresh && $('soundOn').checked) { beep(); if (navigator.vibrate) navigator.vibrate([200, 100, 200]); }
 }
 
-$('pinBtn').onclick = function () {
-  pin = $('pin').value; sessionStorage.setItem('pin', pin); start();
-};
-
-$('toReg').onclick = function (e) { e.preventDefault(); $('loginForm').classList.add('hidden'); $('regForm').classList.remove('hidden'); $('authErr').textContent = ''; };
-$('toLogin').onclick = function (e) { e.preventDefault(); $('regForm').classList.add('hidden'); $('loginForm').classList.remove('hidden'); $('authErr').textContent = ''; };
-
-$('loginForm').onsubmit = function (e) {
-  e.preventDefault(); $('authErr').textContent = '';
-  post('/api/login', { phone: $('lphone').value, password: $('lpw').value, role: 'driver' }).then(function (d) {
-    if (d.error) { $('authErr').textContent = d.error; return; }
-    $('lpw').value = ''; start();
-  }).catch(function () { $('authErr').textContent = 'No connection. Try again.'; });
-};
-
-$('regForm').onsubmit = function (e) {
-  e.preventDefault(); $('authErr').textContent = '';
-  post('/api/driver/register', { name: $('rname').value, phone: $('rphone').value, password: $('rpw').value, pin: $('rpin').value, agree: '1' }).then(function (d) {
-    if (d.error) { $('authErr').textContent = d.error; return; }
-    $('rpw').value = ''; start();
-  }).catch(function () { $('authErr').textContent = 'No connection. Try again.'; });
-};
-
 $('logoutBtn').onclick = function () {
   clearInterval(timer);
-  fetch('/api/logout', { method: 'POST', body: new URLSearchParams({ role: 'driver' }) }).finally(function () { sessionStorage.removeItem('pin'); pin = ''; location.reload(); });
+  fetch('/api/logout', { method: 'POST', body: new URLSearchParams({ role: 'driver' }) }).finally(function () { location.href = '/login'; });
 };
 
 start();
