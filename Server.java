@@ -17,8 +17,11 @@ import java.util.concurrent.Executors;
 
 /** Rural Taxi: tiny web app. Run: java -cp lib/sqlite-jdbc.jar Server.java */
 public class Server {
-    static final String PIN = System.getenv().getOrDefault("DRIVER_PIN", "1234");
-    static final String ADMIN_PASSWORD = System.getenv().getOrDefault("ADMIN_PASSWORD", "");
+    // Built-in login details (created on every start-up). Passwords can be changed with environment variables.
+    static final String DEMO_PASSENGER_PHONE = "0000000001";   // password: demo-passenger
+    static final String DEMO_DRIVER_PHONE    = "0000000002";   // password: demo-driver
+    static final String ADMIN_PHONE          = "0000000003";   // password: demo-admin (or ADMIN_PASSWORD)
+
     static final double AVG_SPEED_KMH = 40;   // typical rural road speed
     static final double ROAD_FACTOR = 1.3;    // roads are longer than a straight line
     static final long EXPIRE_SECONDS = 2 * 60 * 60;          // open requests older than 2h are dropped
@@ -53,6 +56,9 @@ public class Server {
             s.execute("CREATE TABLE IF NOT EXISTS logs("
                 + "id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, actor_type TEXT NOT NULL, "
                 + "actor_id INTEGER, actor_name TEXT, action TEXT NOT NULL, detail TEXT)");
+            s.execute("CREATE TABLE IF NOT EXISTS reviews("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT, request_id INTEGER NOT NULL UNIQUE, driver_id INTEGER, "
+                + "user_id INTEGER, driver_name TEXT, user_name TEXT, stars INTEGER NOT NULL, comment TEXT, created INTEGER NOT NULL)");
             // upgrades for databases made by older versions (errors mean the column already exists)
             for (String alter : new String[] {
                 "ALTER TABLE requests ADD COLUMN user_id INTEGER",
@@ -66,71 +72,106 @@ public class Server {
                 try { s.execute(alter); } catch (SQLException ignore) { }
             }
         }
-        // Demo accounts for testers: created on every start-up if they do not exist yet (so a reset cannot remove them).
-        // Switch off with SEED_DEMO=false. Change the passwords with DEMO_PASSENGER_PASSWORD / DEMO_DRIVER_PASSWORD.
-        if (!"false".equalsIgnoreCase(System.getenv().getOrDefault("SEED_DEMO", "true"))) {
-            seedUser("Demo Passenger", "0000000001", System.getenv().getOrDefault("DEMO_PASSENGER_PASSWORD", "demo-passenger"), "passenger");
-            seedUser("Demo Driver", "0000000002", System.getenv().getOrDefault("DEMO_DRIVER_PASSWORD", "demo-driver"), "driver");
-            System.out.println("Demo accounts ready: passenger 0000000001 and driver 0000000002 (SEED_DEMO=false switches them off)");
-        }
+        seedAccounts();
+
         int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "8080"));
         HttpServer srv = HttpServer.create(new InetSocketAddress(port), 0);
-        // accounts (passengers and drivers)
+        // one login for everybody; only commuters can register
         srv.createContext("/api/register",        ex -> api(ex, true, Server::register));
-        srv.createContext("/api/driver/register", ex -> api(ex, true, Server::driverRegister));
         srv.createContext("/api/login",           ex -> api(ex, true, Server::login));
         srv.createContext("/api/logout",          ex -> api(ex, true, Server::logout));
         srv.createContext("/api/me",              ex -> api(ex, false, Server::me));
-        // passenger side (passenger login required)
+        // commuter side
         srv.createContext("/api/request",         ex -> api(ex, true, Server::newRequest));
         srv.createContext("/api/mine",            ex -> api(ex, false, Server::mine));
         srv.createContext("/api/status",          ex -> api(ex, false, Server::status));
         srv.createContext("/api/cancel",          ex -> api(ex, true, Server::cancel));
-        // driver side: list = PIN (view only) or driver login (full); actions = driver login
+        srv.createContext("/api/review",          ex -> api(ex, true, Server::review));
+        // driver side
         srv.createContext("/api/waiting",         ex -> api(ex, false, Server::waiting));
         srv.createContext("/api/coming",          ex -> api(ex, true, Server::coming));
         srv.createContext("/api/pickup",          ex -> api(ex, true, Server::pickup));
         srv.createContext("/api/release",         ex -> api(ex, true, Server::release));
-        // admin (password from ADMIN_PASSWORD)
+        // admin side
         srv.createContext("/api/admin/data",      ex -> api(ex, true, Server::adminData));
+        srv.createContext("/api/admin/add-driver",ex -> api(ex, true, Server::adminAddDriver));
         srv.createContext("/api/admin/reset",     ex -> api(ex, true, Server::adminReset));
         srv.createContext("/api/admin/remove",    ex -> api(ex, true, Server::adminRemove));
         srv.createContext("/", Server::staticFile);
         srv.setExecutor(Executors.newFixedThreadPool(4)); // small and light
         srv.start();
         System.out.println("Rural Taxi running on port " + port);
-        if (PIN.equals("1234")) System.out.println("WARNING: default driver PIN in use. Set DRIVER_PIN before going public.");
-        if (ADMIN_PASSWORD.isEmpty()) System.out.println("NOTE: admin page is switched off. Set ADMIN_PASSWORD to turn it on.");
     }
 
-    static void seedUser(String name, String phone, String pw, String role) throws Exception {
+    /** Built-in accounts. SEED_DEMO=false switches off the demo commuter and driver (and the default admin password). */
+    static void seedAccounts() throws Exception {
+        boolean demo = !"false".equalsIgnoreCase(System.getenv().getOrDefault("SEED_DEMO", "true"));
+        String adminPw = System.getenv().getOrDefault("ADMIN_PASSWORD", "");
+        if (demo) {
+            seedUser("Demo Passenger", DEMO_PASSENGER_PHONE, System.getenv().getOrDefault("DEMO_PASSENGER_PASSWORD", "demo-passenger"), "passenger", false);
+            seedUser("Demo Driver", DEMO_DRIVER_PHONE, System.getenv().getOrDefault("DEMO_DRIVER_PASSWORD", "demo-driver"), "driver", false);
+            System.out.println("Demo accounts ready: commuter " + DEMO_PASSENGER_PHONE + ", driver " + DEMO_DRIVER_PHONE);
+        }
+        if (!adminPw.isEmpty()) {
+            seedUser("Admin", ADMIN_PHONE, adminPw, "admin", true);        // ADMIN_PASSWORD wins and is re-applied at every start
+            System.out.println("Admin account ready: " + ADMIN_PHONE + " (password from ADMIN_PASSWORD)");
+        } else if (demo) {
+            seedUser("Admin", ADMIN_PHONE, "demo-admin", "admin", false);
+            System.out.println("Admin account ready: " + ADMIN_PHONE + " with the DEFAULT password. Set ADMIN_PASSWORD before real use.");
+        } else {
+            System.out.println("WARNING: no admin account. Set ADMIN_PASSWORD to create one.");
+        }
+    }
+
+    static void seedUser(String name, String phone, String pw, String role, boolean forcePw) throws Exception {
+        long existing = -1;
         synchronized (db) {
-            try (PreparedStatement q = db.prepareStatement("SELECT 1 FROM users WHERE phone=?")) {
+            try (PreparedStatement q = db.prepareStatement("SELECT id FROM users WHERE phone=?")) {
                 q.setString(1, phone);
-                try (ResultSet r = q.executeQuery()) { if (r.next()) return; }
-            }
-            byte[] salt = new byte[16];
-            RNG.nextBytes(salt);
-            try (PreparedStatement ps = db.prepareStatement(
-                "INSERT INTO users(name,phone,salt,hash,created,role) VALUES(?,?,?,?,?,?)")) {
-                ps.setString(1, name); ps.setString(2, phone);
-                ps.setString(3, Base64.getEncoder().encodeToString(salt)); ps.setString(4, hashPw(pw, salt));
-                ps.setLong(5, now()); ps.setString(6, role);
-                ps.executeUpdate();
+                try (ResultSet r = q.executeQuery()) { if (r.next()) existing = r.getLong(1); }
             }
         }
+        if (existing < 0) { insertUser(name, phone, pw, role); return; }
+        if (forcePw) setPassword(existing, pw);
     }
 
     // ---------- accounts ----------
 
-    static String register(Map<String, String> p) throws Exception { return registerUser(p, "passenger"); }
-
-    static String driverRegister(Map<String, String> p) throws Exception {
-        checkPin(p);                       // the driver PIN works like an invitation code
-        return registerUser(p, "driver");
+    static long insertUser(String name, String phone, String pw, String role) throws Exception {
+        byte[] salt = new byte[16];
+        RNG.nextBytes(salt);
+        String hash = hashPw(pw, salt);
+        synchronized (db) {
+            try (PreparedStatement ps = db.prepareStatement(
+                "INSERT INTO users(name,phone,salt,hash,created,role) VALUES(?,?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS)) {
+                ps.setString(1, name); ps.setString(2, phone);
+                ps.setString(3, Base64.getEncoder().encodeToString(salt)); ps.setString(4, hash);
+                ps.setLong(5, now()); ps.setString(6, role);
+                ps.executeUpdate();
+                try (ResultSet k = ps.getGeneratedKeys()) { k.next(); return k.getLong(1); }
+            } catch (SQLException e) {
+                throw new Err(409, "That phone number is already registered.");
+            }
+        }
     }
 
-    static String registerUser(Map<String, String> p, String role) throws Exception {
+    static void setPassword(long id, String pw) throws Exception {
+        byte[] salt = new byte[16];
+        RNG.nextBytes(salt);
+        String hash = hashPw(pw, salt);
+        synchronized (db) {
+            try (PreparedStatement ps = db.prepareStatement("UPDATE users SET salt=?, hash=? WHERE id=?")) {
+                ps.setString(1, Base64.getEncoder().encodeToString(salt)); ps.setString(2, hash); ps.setLong(3, id);
+                ps.executeUpdate();
+            }
+            try (PreparedStatement ps = db.prepareStatement("DELETE FROM sessions WHERE user_id=?")) {
+                ps.setLong(1, id); ps.executeUpdate();       // logs them out everywhere
+            }
+        }
+    }
+
+    /** Only commuters can create their own account. Drivers are added by the admin. */
+    static String register(Map<String, String> p) throws Exception {
         String rl = "reg:" + p.get("_ip");
         if (tooMany(rl, 5, 600)) throw new Err(429, "Too many sign-ups from this connection. Try again in a few minutes.");
         record(rl);
@@ -142,40 +183,27 @@ public class Server {
         if (phone == null) throw new Err(400, "Enter a valid phone number.");
         if (pw.length() < 8) throw new Err(400, "Password must be at least 8 characters.");
         if (pw.length() > 100) throw new Err(400, "Password is too long.");
-        byte[] salt = new byte[16];
-        RNG.nextBytes(salt);
-        String hash = hashPw(pw, salt);
         long uid;
-        synchronized (db) {
-            try (PreparedStatement ps = db.prepareStatement(
-                "INSERT INTO users(name,phone,salt,hash,created,role) VALUES(?,?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS)) {
-                ps.setString(1, name); ps.setString(2, phone);
-                ps.setString(3, Base64.getEncoder().encodeToString(salt)); ps.setString(4, hash);
-                ps.setLong(5, now()); ps.setString(6, role);
-                ps.executeUpdate();
-                try (ResultSet k = ps.getGeneratedKeys()) { k.next(); uid = k.getLong(1); }
-            } catch (SQLException e) {
-                throw new Err(409, "That phone number is already registered. Please log in.");
-            }
-        }
+        try { uid = insertUser(name, phone, pw, "passenger"); }
+        catch (Err e) { throw new Err(409, "That phone number is already registered. Please log in."); }
         p.put("_setcookie", newSession(uid));
-        log(role, uid, name, "registered", "ip " + p.get("_ip"));
-        return "{\"ok\":true,\"name\":\"" + esc(name) + "\"}";
+        log("customer", uid, name, "registered", "ip " + p.get("_ip"));
+        return "{\"ok\":true,\"role\":\"passenger\"}";
     }
 
+    /** One login page for commuters, drivers and the admin: the account decides where they go. */
     static String login(Map<String, String> p) throws Exception {
-        String role = "driver".equals(p.get("role")) ? "driver" : "passenger";
         String phone = normPhone(p.get("phone"));
         String pw = p.get("password") == null ? "" : p.get("password");
         String key = "login:" + p.get("_ip") + ":" + phone;
         if (tooMany(key, 10, 600)) throw new Err(429, "Too many wrong attempts. Try again in 10 minutes.");
-        long uid = -1; String salt = null, hash = null, name = null, userRole = null;
+        long uid = -1; String salt = null, hash = null, name = null, role = null;
         if (phone != null && pw.length() <= 100) {
             synchronized (db) {
                 try (PreparedStatement ps = db.prepareStatement("SELECT id,salt,hash,name,role FROM users WHERE phone=?")) {
                     ps.setString(1, phone);
                     try (ResultSet r = ps.executeQuery()) {
-                        if (r.next()) { uid = r.getLong(1); salt = r.getString(2); hash = r.getString(3); name = r.getString(4); userRole = r.getString(5); }
+                        if (r.next()) { uid = r.getLong(1); salt = r.getString(2); hash = r.getString(3); name = r.getString(4); role = r.getString(5); }
                     }
                 }
             }
@@ -186,15 +214,14 @@ public class Server {
         boolean ok = hash != null && MessageDigest.isEqual(hash.getBytes(StandardCharsets.UTF_8), attempt.getBytes(StandardCharsets.UTF_8));
         if (!ok) {
             record(key);
-            log(role, null, phone == null ? "" : phone, "login_failed", "ip " + p.get("_ip"));
+            log(role == null ? "customer" : role, role == null ? null : uid, role == null ? (phone == null ? "" : phone) : name,
+                "login_failed", "ip " + p.get("_ip"));
             throw new Err(401, "Wrong phone number or password.");
         }
-        if (!role.equals(userRole))
-            throw new Err(403, userRole.equals("driver") ? "This is a driver account. Please log in on the driver page."
-                                                         : "This is a passenger account. Please log in on the passenger page.");
         p.put("_setcookie", newSession(uid));
+        p.put("_cookie", cookieFor(role));
         log(role, uid, name, "login", "ip " + p.get("_ip"));
-        return "{\"ok\":true}";
+        return "{\"ok\":true,\"role\":\"" + role + "\"}";
     }
 
     static String logout(Map<String, String> p) throws Exception {
@@ -226,7 +253,7 @@ public class Server {
         if (!role.equals(p.get("_urole"))) throw new Err(403, "This needs a " + role + " account.");
     }
 
-    // ---------- passenger side ----------
+    // ---------- commuter side ----------
 
     static String newRequest(Map<String, String> p) throws Exception {
         requireRole(p, "passenger");
@@ -264,16 +291,25 @@ public class Server {
         return "{\"id\":" + id + "}";
     }
 
+    /** The commuter's open request, or a finished trip they have not reviewed yet (last 24 hours). */
     static String mine(Map<String, String> p) throws Exception {
         requireRole(p, "passenger");
+        long uid = Long.parseLong(p.get("_uid"));
         synchronized (db) {
             expire();
             try (PreparedStatement ps = db.prepareStatement(
                 "SELECT id FROM requests WHERE user_id=? AND status IN ('waiting','coming') ORDER BY id DESC LIMIT 1")) {
-                ps.setLong(1, Long.parseLong(p.get("_uid")));
-                try (ResultSet r = ps.executeQuery()) { return r.next() ? "{\"id\":" + r.getLong(1) + "}" : "{\"id\":null}"; }
+                ps.setLong(1, uid);
+                try (ResultSet r = ps.executeQuery()) { if (r.next()) return "{\"id\":" + r.getLong(1) + "}"; }
+            }
+            try (PreparedStatement ps = db.prepareStatement(
+                "SELECT r.id FROM requests r WHERE r.user_id=? AND r.status='picked_up' AND r.driver_id IS NOT NULL AND r.created>? "
+                + "AND NOT EXISTS (SELECT 1 FROM reviews v WHERE v.request_id=r.id) ORDER BY r.id DESC LIMIT 1")) {
+                ps.setLong(1, uid); ps.setLong(2, now() - 24 * 60 * 60);
+                try (ResultSet r = ps.executeQuery()) { if (r.next()) return "{\"id\":" + r.getLong(1) + "}"; }
             }
         }
+        return "{\"id\":null}";
     }
 
     static String status(Map<String, String> p) throws Exception {
@@ -303,6 +339,14 @@ public class Server {
                         sb.append(",\"driverName\":\"").append(esc(r.getString(3))).append('"')
                           .append(",\"driverPhone\":\"").append(esc(r.getString(4))).append('"')
                           .append(",\"eta\":").append(noEta ? "null" : String.valueOf(eta));
+                    } else if (st.equals("picked_up")) {
+                        String dn = r.getString(3);
+                        boolean reviewed;
+                        try (PreparedStatement q = db.prepareStatement("SELECT 1 FROM reviews WHERE request_id=?")) {
+                            q.setLong(1, id);
+                            try (ResultSet c = q.executeQuery()) { reviewed = c.next(); }
+                        }
+                        sb.append(",\"driverName\":\"").append(esc(dn)).append('"').append(",\"reviewed\":").append(reviewed);
                     }
                     return sb.append('}').toString();
                 }
@@ -325,13 +369,45 @@ public class Server {
         return "{\"ok\":true}";
     }
 
+    /** Only the commuter who was picked up can review the driver. Reviews are visible to the admin only. */
+    static String review(Map<String, String> p) throws Exception {
+        requireRole(p, "passenger");
+        long uid = Long.parseLong(p.get("_uid")), id = (long) num(p.get("id"));
+        int stars = (int) num(p.get("stars"));
+        String comment = clean(p.get("comment"), 300);
+        if (stars < 1 || stars > 5) throw new Err(400, "Choose 1 to 5 stars.");
+        synchronized (db) {
+            long driverId; String driverName, status;
+            try (PreparedStatement q = db.prepareStatement("SELECT status, driver_id, driver_name FROM requests WHERE id=? AND user_id=?")) {
+                q.setLong(1, id); q.setLong(2, uid);
+                try (ResultSet r = q.executeQuery()) {
+                    if (!r.next()) throw new Err(404, "Trip not found.");
+                    status = r.getString(1); driverId = r.getLong(2); driverName = r.getString(3);
+                }
+            }
+            if (!"picked_up".equals(status)) throw new Err(409, "You can review a driver after you have been picked up.");
+            if (driverId == 0) throw new Err(409, "This driver is no longer on the system.");
+            try (PreparedStatement q = db.prepareStatement("SELECT 1 FROM reviews WHERE request_id=?")) {
+                q.setLong(1, id);
+                try (ResultSet r = q.executeQuery()) { if (r.next()) throw new Err(409, "You have already reviewed this trip."); }
+            }
+            try (PreparedStatement ps = db.prepareStatement(
+                "INSERT INTO reviews(request_id,driver_id,user_id,driver_name,user_name,stars,comment,created) VALUES(?,?,?,?,?,?,?,?)")) {
+                ps.setLong(1, id); ps.setLong(2, driverId); ps.setLong(3, uid);
+                ps.setString(4, driverName); ps.setString(5, p.get("_uname"));
+                ps.setInt(6, stars); ps.setString(7, comment); ps.setLong(8, now());
+                ps.executeUpdate();
+            }
+        }
+        log("customer", uid, p.get("_uname"), "review_added", "request #" + id + ", " + stars + (stars == 1 ? " star" : " stars"));
+        return "{\"ok\":true}";
+    }
+
     // ---------- driver side ----------
 
-    /** Driver list. A driver login gives the full view; the PIN alone gives a view-only list. */
     static String waiting(Map<String, String> p) throws Exception {
-        boolean full = "driver".equals(p.get("_urole"));
-        if (!full) checkPin(p);
-        long myId = full ? Long.parseLong(p.get("_uid")) : -1;
+        requireRole(p, "driver");
+        long myId = Long.parseLong(p.get("_uid"));
         double dlat = num(p.get("lat")), dlng = num(p.get("lng"));
         boolean hasPos = !Double.isNaN(dlat) && !Double.isNaN(dlng);
         List<Req> open = new ArrayList<>(), taken = new ArrayList<>();
@@ -341,7 +417,8 @@ public class Server {
                  ResultSet r = s.executeQuery("SELECT id,name,phone,people,dest,lat,lng,created,status,driver_id,driver_name,place "
                      + "FROM requests WHERE status IN ('waiting','coming') ORDER BY created")) {
                 while (r.next()) {
-                    double km = hasPos && hasGps(r.getDouble(6), r.getDouble(7)) ? haversine(dlat, dlng, r.getDouble(6), r.getDouble(7)) * ROAD_FACTOR : -1;
+                    double km = hasPos && hasGps(r.getDouble(6), r.getDouble(7))
+                        ? haversine(dlat, dlng, r.getDouble(6), r.getDouble(7)) * ROAD_FACTOR : -1;
                     Req q = new Req(r.getLong(1), r.getString(2), r.getString(3), r.getInt(4), r.getString(5),
                         r.getDouble(6), r.getDouble(7), r.getLong(8), km, r.getString(9), r.getLong(10), r.getString(11), r.getString(12));
                     (q.status().equals("waiting") ? open : taken).add(q);
@@ -350,32 +427,32 @@ public class Server {
         }
         open.sort(Comparator.<Req>comparingDouble(q -> q.km() < 0 ? Double.MAX_VALUE : q.km()));   // no-GPS requests last
         int people = 0;
-        StringBuilder sb = new StringBuilder("{\"mode\":\"" + (full ? "full" : "view") + "\",\"requests\":[");
+        StringBuilder sb = new StringBuilder("{\"requests\":[");
         boolean first = true;
         for (List<Req> group : List.of(open, taken)) {
             for (Req q : group) {
                 if (q.status().equals("waiting")) people += q.people();
+                boolean mineOrOpen = q.status().equals("waiting") || q.driverId() == myId;
                 if (!first) sb.append(',');
                 first = false;
-                // the PIN-only view gets first names only: no phone number and no exact location
-                String shownName = full ? q.name() : q.name().split(" ")[0];
                 sb.append("{\"id\":").append(q.id())
                   .append(",\"status\":\"").append(q.status()).append('"')
-                  .append(",\"name\":\"").append(esc(shownName)).append('"')
+                  .append(",\"name\":\"").append(esc(mineOrOpen ? q.name() : q.name().split(" ")[0])).append('"')
                   .append(",\"people\":").append(q.people())
                   .append(",\"dest\":\"").append(esc(q.dest())).append('"')
                   .append(",\"waitedMin\":").append((now() - q.created()) / 60);
-                if (full && (q.status().equals("waiting") || q.driverId() == myId)) {
+                // phone and exact location only for open requests, or the ones this driver is fetching
+                if (mineOrOpen) {
                     sb.append(",\"phone\":\"").append(esc(q.phone())).append('"')
                       .append(",\"place\":\"").append(esc(q.place())).append('"')
                       .append(",\"hasGps\":").append(hasGps(q.lat(), q.lng()));
                     if (hasGps(q.lat(), q.lng())) sb.append(",\"lat\":").append(q.lat()).append(",\"lng\":").append(q.lng());
                 }
                 if (hasPos && q.km() >= 0) sb.append(",\"km\":").append(String.format(Locale.ROOT, "%.1f", q.km()))
-                              .append(",\"minutes\":").append((int) Math.ceil(q.km() / AVG_SPEED_KMH * 60));
+                                             .append(",\"minutes\":").append((int) Math.ceil(q.km() / AVG_SPEED_KMH * 60));
                 if (q.status().equals("coming"))
                     sb.append(",\"driverName\":\"").append(esc(q.driverName())).append('"')
-                      .append(",\"mine\":").append(full && q.driverId() == myId);
+                      .append(",\"mine\":").append(q.driverId() == myId);
                 sb.append('}');
             }
         }
@@ -384,7 +461,7 @@ public class Server {
                  .append(",\"comingCount\":").append(taken.size()).append('}').toString();
     }
 
-    /** Driver taps "I'm on my way". First driver wins; the passenger sees it on their page. */
+    /** Driver taps "I'm on my way". First driver wins; the commuter sees it on their page. */
     static String coming(Map<String, String> p) throws Exception {
         requireRole(p, "driver");
         long uid = Long.parseLong(p.get("_uid")), id = (long) num(p.get("id"));
@@ -447,10 +524,10 @@ public class Server {
         return "{\"ok\":true}";
     }
 
-    // ---------- admin ----------
+    // ---------- admin side ----------
 
     static String adminData(Map<String, String> p) throws Exception {
-        checkAdmin(p);
+        requireRole(p, "admin");
         StringBuilder sb = new StringBuilder("{");
         synchronized (db) {
             expire();
@@ -468,103 +545,114 @@ public class Server {
                     boolean f = true;
                     while (r.next()) {
                         if (!f) sb.append(','); f = false;
-                        sb.append("{\"id\":").append(r.getLong(1)).append(",\"name\":\"").append(esc(r.getString(2))).append("\",\"phone\":\"").append(esc(r.getString(3)))
+                        sb.append("{\"id\":").append(r.getLong(1)).append(",\"name\":\"").append(esc(r.getString(2)))
+                          .append("\",\"phone\":\"").append(esc(r.getString(3)))
                           .append("\",\"created\":").append(r.getLong(4)).append(",\"count\":").append(r.getInt(5)).append('}');
                     }
                 }
                 sb.append("],\"drivers\":[");
                 try (ResultSet r = s.executeQuery("SELECT u.id,u.name,u.phone,u.created,"
-                    + "(SELECT COUNT(*) FROM requests q WHERE q.driver_id=u.id AND q.status='picked_up') FROM users u "
+                    + "(SELECT COUNT(*) FROM requests q WHERE q.driver_id=u.id AND q.status='picked_up'),"
+                    + "(SELECT COUNT(*) FROM reviews v WHERE v.driver_id=u.id),"
+                    + "(SELECT AVG(v.stars) FROM reviews v WHERE v.driver_id=u.id) FROM users u "
                     + "WHERE u.role='driver' ORDER BY u.created DESC LIMIT 500")) {
                     boolean f = true;
                     while (r.next()) {
                         if (!f) sb.append(','); f = false;
-                        sb.append("{\"id\":").append(r.getLong(1)).append(",\"name\":\"").append(esc(r.getString(2))).append("\",\"phone\":\"").append(esc(r.getString(3)))
-                          .append("\",\"created\":").append(r.getLong(4)).append(",\"count\":").append(r.getInt(5)).append('}');
+                        double avg = r.getDouble(7);
+                        boolean noAvg = r.wasNull();
+                        sb.append("{\"id\":").append(r.getLong(1)).append(",\"name\":\"").append(esc(r.getString(2)))
+                          .append("\",\"phone\":\"").append(esc(r.getString(3)))
+                          .append("\",\"created\":").append(r.getLong(4)).append(",\"count\":").append(r.getInt(5))
+                          .append(",\"reviews\":").append(r.getInt(6))
+                          .append(",\"avg\":").append(noAvg ? "null" : String.format(Locale.ROOT, "%.1f", avg)).append('}');
                     }
                 }
-                sb.append("],\"customerLogs\":").append(logs(s, "customer"));
-                sb.append(",\"driverLogs\":").append(logs(s, "driver")).append('}');
+                sb.append("],\"reviews\":[");
+                try (ResultSet r = s.executeQuery("SELECT created,driver_name,user_name,stars,comment FROM reviews ORDER BY id DESC LIMIT 300")) {
+                    boolean f = true;
+                    while (r.next()) {
+                        if (!f) sb.append(','); f = false;
+                        sb.append("{\"ts\":").append(r.getLong(1)).append(",\"driver\":\"").append(esc(r.getString(2)))
+                          .append("\",\"customer\":\"").append(esc(r.getString(3))).append("\",\"stars\":").append(r.getInt(4))
+                          .append(",\"comment\":\"").append(esc(r.getString(5))).append("\"}");
+                    }
+                }
+                sb.append("],\"customerLogs\":").append(logs("customer"));
+                sb.append(",\"driverLogs\":").append(logs("driver")).append('}');
             }
         }
         return sb.toString();
     }
 
-    static void checkAdmin(Map<String, String> p) throws Err {
-        if (ADMIN_PASSWORD.isEmpty()) throw new Err(403, "The admin page is not set up. Set ADMIN_PASSWORD on the server.");
-        String key = "adm:" + p.get("_ip");
-        if (tooMany(key, 10, 600)) throw new Err(429, "Too many wrong passwords. Try again in 10 minutes.");
-        String given = p.get("password") == null ? "" : p.get("password");
-        if (!MessageDigest.isEqual(ADMIN_PASSWORD.getBytes(StandardCharsets.UTF_8), given.getBytes(StandardCharsets.UTF_8))) {
-            record(key);
-            throw new Err(401, "Wrong admin password.");
-        }
+    /** The admin (Taxi Association) adds drivers. They log in on the normal login page. */
+    static String adminAddDriver(Map<String, String> p) throws Exception {
+        requireRole(p, "admin");
+        String name = clean(p.get("name"), 60);
+        String phone = normPhone(p.get("phone"));
+        String pw = p.get("password") == null ? "" : p.get("password");
+        if (name.isEmpty()) throw new Err(400, "Enter the driver's name.");
+        if (phone == null) throw new Err(400, "Enter a valid phone number.");
+        if (pw.length() < 8 || pw.length() > 100) throw new Err(400, "The password must be 8 to 100 characters.");
+        long id = insertUser(name, phone, pw, "driver");
+        log("driver", id, name, "added_by_admin", "by admin");
+        return "{\"ok\":true}";
     }
 
-    /** Admin sets a new password for a customer or driver (they are logged out everywhere). */
     static String adminReset(Map<String, String> p) throws Exception {
-        checkAdmin(p);
+        requireRole(p, "admin");
         long id = (long) num(p.get("id"));
         String pw = p.get("newpassword") == null ? "" : p.get("newpassword");
         if (pw.length() < 8 || pw.length() > 100) throw new Err(400, "The new password must be 8 to 100 characters.");
-        byte[] salt = new byte[16];
-        RNG.nextBytes(salt);
-        String hash = hashPw(pw, salt);
-        String name, role;
-        synchronized (db) {
-            try (PreparedStatement q = db.prepareStatement("SELECT name,role FROM users WHERE id=?")) {
-                q.setLong(1, id);
-                try (ResultSet r = q.executeQuery()) {
-                    if (!r.next()) throw new Err(404, "User not found.");
-                    name = r.getString(1); role = r.getString(2);
-                }
-            }
-            try (PreparedStatement ps = db.prepareStatement("UPDATE users SET salt=?, hash=? WHERE id=?")) {
-                ps.setString(1, Base64.getEncoder().encodeToString(salt)); ps.setString(2, hash); ps.setLong(3, id);
-                ps.executeUpdate();
-            }
-            try (PreparedStatement ps = db.prepareStatement("DELETE FROM sessions WHERE user_id=?")) {
-                ps.setLong(1, id); ps.executeUpdate();
-            }
-        }
-        log(role, id, name, "admin_reset_password", "by admin");
+        String[] who = findUser(id);
+        setPassword(id, pw);
+        log(who[1], id, who[0], "admin_reset_password", "by admin");
         return "{\"ok\":true}";
     }
 
     /** Admin removes a customer or driver. Their personal details are wiped from old requests. */
     static String adminRemove(Map<String, String> p) throws Exception {
-        checkAdmin(p);
+        requireRole(p, "admin");
         long id = (long) num(p.get("id"));
-        String name, role;
+        String[] who = findUser(id);
         synchronized (db) {
-            try (PreparedStatement q = db.prepareStatement("SELECT name,role FROM users WHERE id=?")) {
-                q.setLong(1, id);
-                try (ResultSet r = q.executeQuery()) {
-                    if (!r.next()) throw new Err(404, "User not found.");
-                    name = r.getString(1); role = r.getString(2);
-                }
-            }
-            String[] steps = role.equals("driver")
+            String[] steps = who[1].equals("driver")
                 ? new String[] {   // passengers this driver was fetching go back to the queue
                     "UPDATE requests SET status='waiting', driver_id=NULL, driver_name=NULL, driver_phone=NULL, coming_at=NULL, eta_min=NULL WHERE driver_id=? AND status='coming'",
-                    "UPDATE requests SET driver_id=NULL, driver_name='Removed driver', driver_phone='' WHERE driver_id=?" }
+                    "UPDATE requests SET driver_id=NULL, driver_name='Removed driver', driver_phone='' WHERE driver_id=?",
+                    "UPDATE reviews SET driver_id=NULL, driver_name='Removed driver' WHERE driver_id=?" }
                 : new String[] {
                     "UPDATE requests SET status='cancelled' WHERE user_id=? AND status IN ('waiting','coming')",
-                    "UPDATE requests SET user_id=NULL, name='Removed customer', phone='', place='' WHERE user_id=?" };
+                    "UPDATE requests SET user_id=NULL, name='Removed customer', phone='', place='' WHERE user_id=?",
+                    "UPDATE reviews SET user_id=NULL, user_name='Removed customer' WHERE user_id=?" };
             for (String sql : steps)
                 try (PreparedStatement ps = db.prepareStatement(sql)) { ps.setLong(1, id); ps.executeUpdate(); }
             try (PreparedStatement ps = db.prepareStatement("DELETE FROM sessions WHERE user_id=?")) { ps.setLong(1, id); ps.executeUpdate(); }
             try (PreparedStatement ps = db.prepareStatement("DELETE FROM users WHERE id=?")) { ps.setLong(1, id); ps.executeUpdate(); }
         }
-        log(role, null, name, "admin_removed", "by admin");
+        log(who[1], null, who[0], "admin_removed", "by admin");
         return "{\"ok\":true}";
+    }
+
+    /** {name, role} of a customer or driver; the admin account itself can never be changed here. */
+    static String[] findUser(long id) throws Exception {
+        synchronized (db) {
+            try (PreparedStatement q = db.prepareStatement("SELECT name,role FROM users WHERE id=?")) {
+                q.setLong(1, id);
+                try (ResultSet r = q.executeQuery()) {
+                    if (!r.next()) throw new Err(404, "User not found.");
+                    if (r.getString(2).equals("admin")) throw new Err(403, "The admin account cannot be changed here.");
+                    return new String[] { r.getString(1), r.getString(2) };
+                }
+            }
+        }
     }
 
     static int count(Statement s, String sql) throws SQLException {
         try (ResultSet r = s.executeQuery(sql)) { r.next(); return r.getInt(1); }
     }
 
-    static String logs(Statement s, String actor) throws SQLException {
+    static String logs(String actor) throws SQLException {
         StringBuilder sb = new StringBuilder("[");
         try (PreparedStatement ps = db.prepareStatement(
             "SELECT ts,actor_name,action,detail FROM logs WHERE actor_type=? ORDER BY id DESC LIMIT 200")) {
@@ -613,18 +701,6 @@ public class Server {
         try (PreparedStatement ps = db.prepareStatement(
             "UPDATE requests SET status='expired' WHERE status='coming' AND coming_at<?")) {
             ps.setLong(1, now() - EXPIRE_SECONDS); ps.executeUpdate();
-        }
-    }
-
-    static void checkPin(Map<String, String> p) throws Err {
-        String given = p.get("pin");
-        if (given == null || given.isEmpty()) throw new Err(401, "Enter the driver PIN.");
-        String key = "pin:" + p.get("_ip");
-        if (tooMany(key, 10, 600)) throw new Err(429, "Too many wrong PINs. Try again in 10 minutes.");
-        if (!PIN.equals(given)) {
-            record(key);
-            log("driver", null, "", "pin_failed", "ip " + p.get("_ip"));
-            throw new Err(401, "Wrong driver PIN.");
         }
     }
 
@@ -685,12 +761,17 @@ public class Server {
         }
     }
 
-    // The passenger and the driver each get their own login cookie, so one browser can be logged in as both
-    // (for example a passenger tab and a driver tab side by side) without one replacing the other.
-    static boolean driverContext(String path, Map<String, String> p) {
-        return path.equals("/api/driver/register") || path.equals("/api/waiting") || path.equals("/api/coming")
-            || path.equals("/api/pickup") || path.equals("/api/release")
-            || "driver".equals(p.get("role"));          // used by login, logout and me
+    // Commuters, drivers and the admin each get their own login cookie, so one browser can hold
+    // a commuter tab, a driver tab and an admin tab at the same time without them replacing each other.
+    static String cookieFor(String role) {
+        return role.equals("driver") ? "session_d" : role.equals("admin") ? "session_a" : "session_p";
+    }
+
+    static String contextRole(String path, Map<String, String> p) {
+        if (path.startsWith("/api/admin/")) return "admin";
+        if (path.equals("/api/waiting") || path.equals("/api/coming") || path.equals("/api/pickup") || path.equals("/api/release")) return "driver";
+        String r = p.get("role");                       // sent by the pages for /api/me and /api/logout
+        return "driver".equals(r) || "admin".equals(r) ? r : "passenger";
     }
 
     static String cookie(HttpExchange ex, String name) {
@@ -773,17 +854,22 @@ public class Server {
                 p.putAll(parse(new String(ex.getRequestBody().readNBytes(4096), StandardCharsets.UTF_8)));
             p.keySet().removeIf(k -> k.startsWith("_"));   // internal keys can never come from the client
             p.put("_ip", clientIp(ex));
-            String cname = driverContext(ex.getRequestURI().getPath(), p) ? "session_d" : "session_p";   // separate logins for passenger and driver
+            String ctx = contextRole(ex.getRequestURI().getPath(), p);
+            String cname = cookieFor(ctx);
             String tok = cookie(ex, cname);
             p.put("_tok", tok == null ? "" : tok);
             loadUser(p, tok);
+            if (p.get("_urole") != null && !ctx.equals(p.get("_urole"))) {   // cookie does not belong to this side
+                p.remove("_uid"); p.remove("_uname"); p.remove("_uphone"); p.remove("_urole");
+            }
             try {
                 body = h.run(p);
             } finally {
                 String sc = p.get("_setcookie");
                 if (sc != null) {
+                    String cn = p.getOrDefault("_cookie", cname);
                     boolean https = "https".equalsIgnoreCase(ex.getRequestHeaders().getFirst("X-Forwarded-Proto"));
-                    ex.getResponseHeaders().add("Set-Cookie", cname + "=" + sc + "; Path=/; HttpOnly; SameSite=Lax; Max-Age="
+                    ex.getResponseHeaders().add("Set-Cookie", cn + "=" + sc + "; Path=/; HttpOnly; SameSite=Lax; Max-Age="
                         + (sc.isEmpty() ? 0 : SESSION_SECONDS) + (https ? "; Secure" : ""));
                 }
             }
