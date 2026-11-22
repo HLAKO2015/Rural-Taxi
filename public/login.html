@@ -9,7 +9,7 @@
 <body>
 <header>
   <h1>Rural Taxi</h1>
-  <p>Log in to request a taxi.</p>
+  <p>Log in</p>
 </header>
 <main>
   <form id="f">
@@ -22,15 +22,14 @@
     <button class="full" type="submit">Log in</button>
     <p id="err" class="error" role="alert"></p>
   </form>
-  <p class="switch">New here? <a href="/register">Create an account</a></p>
+  <p class="note">Drivers and the Taxi Association admin: log in here with the details you were given.</p>
+  <p class="switch">New commuter? <a href="/register">Create an account</a></p>
 </main>
 
 <script src="site.js"></script>
 <script>
 var $ = function (id) { return document.getElementById(id); };
-
-// already logged in? go straight to the request page
-fetch('/api/me').then(function (r) { if (r.ok) location.href = '/'; }).catch(function () {});
+var HOME = { passenger: '/', driver: '/driver', admin: '/admin' };
 
 $('f').onsubmit = function (e) {
   e.preventDefault();
@@ -39,7 +38,7 @@ $('f').onsubmit = function (e) {
     .then(function (r) { return r.json(); })
     .then(function (d) {
       if (d.error) { $('err').textContent = d.error; return; }
-      location.href = '/';
+      location.href = HOME[d.role] || '/';
     })
     .catch(function () { $('err').textContent = 'No connection. Try again when you have signal.'; });
 };
