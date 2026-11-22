@@ -9,71 +9,83 @@
 <body>
 <header>
   <h1>Rural Taxi: admin</h1>
-  <p>Customers and driver activity.</p>
+  <p>Taxi Association: customers, drivers, reviews and activity.</p>
 </header>
 <main class="wide">
-  <section id="loginBox">
-    <label for="pw">Admin password</label>
-    <input id="pw" type="password" autocomplete="current-password">
-    <button id="loginBtn" class="full" type="button">Open admin page</button>
-  </section>
+  <div class="totals">
+    <div><strong id="sCustomers">0</strong>customers</div>
+    <div><strong id="sDrivers">0</strong>drivers</div>
+    <div><strong id="sWaiting">0</strong>waiting now</div>
+    <div><strong id="sComing">0</strong>on the way</div>
+    <div><strong id="sPicked">0</strong>picked up</div>
+  </div>
+  <div class="tabs" id="tabs"></div>
 
-  <section id="dash" class="hidden">
-    <div class="totals">
-      <div><strong id="sCustomers">0</strong>customers</div>
-      <div><strong id="sDrivers">0</strong>drivers</div>
-      <div><strong id="sWaiting">0</strong>waiting now</div>
-      <div><strong id="sComing">0</strong>on the way</div>
-      <div><strong id="sPicked">0</strong>picked up</div>
-    </div>
-    <div class="tabs" id="tabs"></div>
-    <p class="note">
-      <span id="updated"></span>
-      <button id="refreshBtn" class="link" type="button" style="margin:0 8px">Refresh</button>
-      <button id="csvBtn" class="link" type="button" style="margin:0 8px">Download CSV</button>
-      <button id="outBtn" class="link" type="button" style="margin:0">Close admin</button>
-    </p>
-    <div class="scroll"><table id="tbl"></table></div>
-  </section>
+  <form id="addForm" class="hidden">
+    <h3>Add a driver</h3>
+    <label for="dname">Driver's name</label>
+    <input id="dname" maxlength="60" required>
+    <label for="dphone">Phone number (the driver logs in with this)</label>
+    <input id="dphone" type="tel" inputmode="tel" maxlength="20" required>
+    <label for="dpw">Password (at least 8 characters, tell the driver yourself)</label>
+    <input id="dpw" type="text" autocomplete="off" minlength="8" maxlength="100" required>
+    <button type="submit">Add driver</button>
+    <p id="addMsg" class="note" role="status"></p>
+  </form>
+
+  <p class="note">
+    <span id="updated"></span>
+    <button id="refreshBtn" class="link" type="button" style="margin:0 8px">Refresh</button>
+    <button id="csvBtn" class="link" type="button" style="margin:0 8px">Download CSV</button>
+    <button id="outBtn" class="link" type="button" style="margin:0">Log out</button>
+  </p>
+  <div class="scroll"><table id="tbl"></table></div>
   <p id="err" class="error" role="alert"></p>
 </main>
 
 <script src="site.js"></script>
 <script>
-var pw = sessionStorage.getItem('adminpw') || '', data = null, tab = 'customers', timer = null;
+var data = null, tab = 'customers', timer = null;
 var $ = function (id) { return document.getElementById(id); };
 
 var EVENTS = {
   registered: 'Registered', login: 'Logged in', login_failed: 'Failed login', logout: 'Logged out',
-  request_created: 'Requested a taxi', request_cancelled: 'Cancelled request',
-  on_the_way: 'On the way', picked_up: 'Picked up passenger', released: "Couldn't make it", pin_failed: 'Wrong PIN',
-  admin_reset_password: 'Password reset by admin', admin_removed: 'Removed by admin'
+  request_created: 'Requested a taxi', request_cancelled: 'Cancelled request', review_added: 'Reviewed a driver',
+  on_the_way: 'On the way', picked_up: 'Picked up passenger', released: "Couldn't make it",
+  added_by_admin: 'Added by admin', admin_reset_password: 'Password reset by admin', admin_removed: 'Removed by admin'
 };
 var TABS = [
-  ['customers', 'Customers'], ['drivers', 'Drivers'], ['customerLogs', 'Customer logs'], ['driverLogs', 'Driver logs']
+  ['customers', 'Customers'], ['drivers', 'Drivers'], ['reviews', 'Reviews'],
+  ['customerLogs', 'Customer logs'], ['driverLogs', 'Driver logs']
 ];
 
 function fmt(ts) { return new Date(ts * 1000).toLocaleString(); }
 
 function adminPost(url, extra) {
-  var o = { password: pw };
-  Object.keys(extra || {}).forEach(function (k) { o[k] = extra[k]; });
-  return fetch(url, { method: 'POST', body: new URLSearchParams(o) }).then(function (r) { return r.json(); });
+  return fetch(url, { method: 'POST', body: new URLSearchParams(extra || {}) }).then(function (r) {
+    if (r.status === 401 || r.status === 403) { location.href = '/login'; throw new Error('auth'); }
+    return r.json();
+  });
 }
 
 // what the current tab shows (also used for the CSV download)
 function tableData() {
-  if (tab === 'customers' || tab === 'drivers') {
-    return {
-      heads: ['Name', 'Phone', 'Registered', tab === 'customers' ? 'Requests' : 'Pickups'],
-      rows: data[tab].map(function (r) { return [r.name, r.phone, fmt(r.created), String(r.count)]; }),
-      users: data[tab]
-    };
+  if (tab === 'customers') {
+    return { heads: ['Name', 'Phone', 'Registered', 'Requests'], users: data.customers,
+      rows: data.customers.map(function (r) { return [r.name, r.phone, fmt(r.created), String(r.count)]; }) };
   }
-  return {
-    heads: ['Time', tab === 'customerLogs' ? 'Customer' : 'Driver', 'Event', 'Details'],
-    rows: data[tab].map(function (r) { return [fmt(r.ts), r.who || '-', EVENTS[r.action] || r.action, r.detail]; })
-  };
+  if (tab === 'drivers') {
+    return { heads: ['Name', 'Phone', 'Added', 'Pickups', 'Rating'], users: data.drivers,
+      rows: data.drivers.map(function (r) {
+        return [r.name, r.phone, fmt(r.created), String(r.count), r.avg === null ? 'no reviews' : r.avg + ' / 5 (' + r.reviews + ')'];
+      }) };
+  }
+  if (tab === 'reviews') {
+    return { heads: ['Time', 'Driver', 'Customer', 'Stars', 'Comment'],
+      rows: data.reviews.map(function (r) { return [fmt(r.ts), r.driver, r.customer, r.stars + ' / 5', r.comment]; }) };
+  }
+  return { heads: ['Time', tab === 'customerLogs' ? 'Customer' : 'Driver', 'Event', 'Details'],
+    rows: data[tab].map(function (r) { return [fmt(r.ts), r.who || '-', EVENTS[r.action] || r.action, r.detail]; }) };
 }
 
 function cell(tr, text, tag) { var c = document.createElement(tag || 'td'); c.textContent = text; tr.appendChild(c); return c; }
@@ -85,6 +97,7 @@ function miniButton(label, onclick, cls) {
 }
 
 function draw() {
+  $('addForm').classList.toggle('hidden', tab !== 'drivers');
   var t = $('tbl'); t.textContent = '';
   var td = tableData();
   var hr = document.createElement('tr');
@@ -110,7 +123,7 @@ function resetPw(u) {
   if (!np) return;
   adminPost('/api/admin/reset', { id: u.id, newpassword: np }).then(function (d) {
     alert(d.error || 'Done. ' + u.name + ' was logged out and can log in with the new password.');
-  }).catch(function () { alert('No connection.'); });
+  }).catch(function (e) { if (e.message !== 'auth') alert('No connection.'); });
 }
 
 function removeUser(u) {
@@ -118,8 +131,19 @@ function removeUser(u) {
   adminPost('/api/admin/remove', { id: u.id }).then(function (d) {
     if (d.error) alert(d.error);
     load();
-  }).catch(function () { alert('No connection.'); });
+  }).catch(function (e) { if (e.message !== 'auth') alert('No connection.'); });
 }
+
+$('addForm').onsubmit = function (e) {
+  e.preventDefault();
+  $('addMsg').textContent = '';
+  adminPost('/api/admin/add-driver', { name: $('dname').value, phone: $('dphone').value, password: $('dpw').value }).then(function (d) {
+    if (d.error) { $('addMsg').textContent = d.error; return; }
+    $('addMsg').textContent = 'Driver added. They can now log in with that phone number and password.';
+    $('dname').value = ''; $('dphone').value = ''; $('dpw').value = '';
+    load();
+  }).catch(function (e) { if (e.message !== 'auth') $('addMsg').textContent = 'No connection.'; });
+};
 
 // CSV for Excel: quotes escaped, UTF-8 marker added, cells that start with = + - @ are made safe
 function csvCell(v) {
@@ -151,31 +175,23 @@ function buildTabs() {
 
 function load() {
   adminPost('/api/admin/data').then(function (d) {
-    if (d.error) { close_(d.error); return; }
+    if (d.error) { $('err').textContent = d.error; return; }
     data = d; $('err').textContent = '';
-    $('loginBox').classList.add('hidden'); $('dash').classList.remove('hidden');
     $('sCustomers').textContent = d.stats.customers; $('sDrivers').textContent = d.stats.drivers;
     $('sWaiting').textContent = d.stats.waiting; $('sComing').textContent = d.stats.coming; $('sPicked').textContent = d.stats.pickedUp;
     $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
     draw();
-  }).catch(function () { $('err').textContent = 'No connection.'; });
+  }).catch(function (e) { if (e.message !== 'auth') $('err').textContent = 'No connection.'; });
 }
 
-function close_(msg) {
-  clearInterval(timer); sessionStorage.removeItem('adminpw'); pw = '';
-  $('dash').classList.add('hidden'); $('loginBox').classList.remove('hidden'); $('pw').value = '';
-  $('err').textContent = msg || '';
-}
-
-function open_() { buildTabs(); load(); clearInterval(timer); timer = setInterval(load, 30000); }
-
-$('loginBtn').onclick = function () { pw = $('pw').value; sessionStorage.setItem('adminpw', pw); open_(); };
-$('pw').onkeydown = function (e) { if (e.key === 'Enter') $('loginBtn').onclick(); };
 $('refreshBtn').onclick = load;
-$('csvBtn').onclick = downloadCsv;
-$('outBtn').onclick = function () { close_(''); };
+$('csvBtn').onclick = function () { if (data) downloadCsv(); };
+$('outBtn').onclick = function () {
+  clearInterval(timer);
+  fetch('/api/logout', { method: 'POST', body: new URLSearchParams({ role: 'admin' }) }).finally(function () { location.href = '/login'; });
+};
 
-if (pw) open_();
+buildTabs(); load(); timer = setInterval(load, 30000);
 </script>
 </body>
 </html>
