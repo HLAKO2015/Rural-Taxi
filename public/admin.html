@@ -3,21 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rural Taxi: admin</title>
+<title>Admin | Midrand Taxi Association</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <h1>Rural Taxi: admin</h1>
-  <p>Taxi Association: customers, drivers, reviews and activity.</p>
+<header class="appbar">
+  <a class="brand" href="/admin">
+    <img src="/logo.svg" alt="" width="44" height="44">
+    <span class="brand-text"><strong>Midrand Taxi Association</strong><span>Admin</span></span>
+  </a>
+  <button id="outBtn" class="ghost" type="button">Log out</button>
 </header>
+
 <main class="wide">
-  <div class="totals">
-    <div><strong id="sCustomers">0</strong>customers</div>
-    <div><strong id="sDrivers">0</strong>drivers</div>
-    <div><strong id="sWaiting">0</strong>waiting now</div>
-    <div><strong id="sComing">0</strong>on the way</div>
-    <div><strong id="sPicked">0</strong>picked up</div>
+  <h1>Taxi Association admin</h1>
+  <p class="lede">Customers, drivers, reviews and activity.</p>
+
+  <div class="stats five">
+    <div class="stat big"><strong id="sWaiting">0</strong><span>waiting now</span></div>
+    <div class="stat"><strong id="sComing">0</strong><span>on the way</span></div>
+    <div class="stat"><strong id="sPicked">0</strong><span>picked up</span></div>
+    <div class="stat"><strong id="sCustomers">0</strong><span>customers</span></div>
+    <div class="stat"><strong id="sDrivers">0</strong><span>drivers</span></div>
   </div>
   <div class="tabs" id="tabs"></div>
 
@@ -37,7 +44,6 @@
     <span id="updated"></span>
     <button id="refreshBtn" class="link" type="button" style="margin:0 8px">Refresh</button>
     <button id="csvBtn" class="link" type="button" style="margin:0 8px">Download CSV</button>
-    <button id="outBtn" class="link" type="button" style="margin:0">Log out</button>
   </p>
   <div class="scroll"><table id="tbl"></table></div>
   <p id="err" class="error" role="alert"></p>
