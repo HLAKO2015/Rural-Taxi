@@ -3,42 +3,66 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rural Taxi: request a taxi</title>
+<title>Request a taxi | Midrand Taxi Association</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <h1>Rural Taxi</h1>
-  <p id="who">Request a taxi. Drivers see where you are.</p>
+<header class="appbar">
+  <a class="brand" href="/">
+    <img src="/logo.svg" alt="" width="44" height="44">
+    <span class="brand-text"><strong>Midrand Taxi Association</strong><span>Commuter</span></span>
+  </a>
+  <button id="logoutBtn" class="ghost" type="button">Log out</button>
 </header>
+
 <main>
+  <h1 id="who">Hello</h1>
+  <p class="lede" id="lede">Tell us where you are and a driver will come to you.</p>
+
   <section id="formView" class="hidden">
-    <label for="people">How many people are travelling?</label>
-    <input id="people" type="number" min="1" max="15" value="1" inputmode="numeric">
+    <div class="panel">
+      <div class="label" style="margin-top:0">How many people are travelling?</div>
+      <div class="counter">
+        <button id="minus" class="plain" type="button" aria-label="One person fewer">&minus;</button>
+        <output id="peopleOut">1</output>
+        <button id="plus" class="plain" type="button" aria-label="One more person">+</button>
+        <span class="unit" id="unit">person</span>
+      </div>
+      <input id="people" type="hidden" value="1">
 
-    <label for="dest">Where are you going? (optional)</label>
-    <input id="dest" maxlength="80">
+      <label for="dest">Where are you going? (optional)</label>
+      <input id="dest" maxlength="80">
+    </div>
 
-    <button id="locBtn" class="plain full" type="button">Use my location</button>
-    <p id="locMsg" class="note">Your location is only shown to taxi drivers.</p>
+    <div class="panel">
+      <h2>Where are you?</h2>
+      <button id="locBtn" class="plain full" type="button">Use my location</button>
+      <p id="locMsg" class="note">Only taxi drivers can see your location.</p>
 
-    <label for="place">Or type where you are (village, landmark, stop)</label>
-    <input id="place" maxlength="100">
-    <p class="note">If your phone cannot find your location, typing where you are is enough.</p>
+      <label for="place">Or type a village, landmark or stop</label>
+      <input id="place" maxlength="100">
+    </div>
 
-    <button id="sendBtn" class="full" type="button">Request taxi</button>
+    <button id="sendBtn" class="full" type="button" style="margin-top:22px">Request a taxi</button>
     <p id="err" class="error" role="alert"></p>
   </section>
 
   <section id="waitView" class="hidden">
-    <h2>Your taxi</h2>
-    <p id="state" class="ok"></p>
-    <a id="callDriver" class="btn full hidden" href="#">Call your driver</a>
+    <div class="sign"><small>Your taxi</small><p id="state"></p></div>
+
+    <div class="track" id="track">
+      <img class="bus" id="bus" src="/bus.svg" alt="" width="44" height="26">
+      <ol class="steps" id="steps">
+        <li>Requested</li><li>On the way</li><li>Picked up</li>
+      </ol>
+    </div>
+
+    <a id="callDriver" class="btn go full hidden" href="#" style="margin-top:22px">Call your driver</a>
     <p class="note" id="keepOpen">Keep this page open. It updates by itself.</p>
     <button id="cancelBtn" class="danger full" type="button">Cancel request</button>
 
-    <div id="reviewBox" class="hidden">
-      <h3 id="reviewTitle">How was your trip?</h3>
+    <div id="reviewBox" class="panel hidden">
+      <h2 id="reviewTitle">How was your trip?</h2>
       <div class="stars" id="stars" role="group" aria-label="Rating out of 5"></div>
       <label for="comment">Comment (optional)</label>
       <input id="comment" maxlength="300">
@@ -48,16 +72,15 @@
       <p id="reviewErr" class="error" role="alert"></p>
     </div>
 
-    <button id="newBtn" class="plain full hidden" type="button">Make a new request</button>
+    <button id="newBtn" class="full hidden" type="button" style="margin-top:22px">Request another taxi</button>
   </section>
 
-  <p class="note">Tip: in your browser menu choose "Add to Home screen" to open Rural Taxi like an app.</p>
-  <button id="logoutBtn" class="link" type="button">Log out</button>
+  <p class="tip">Tip: open your browser menu and choose &ldquo;Add to Home screen&rdquo; to use Midrand Taxi like an app.</p>
 </main>
 
 <script src="site.js"></script>
 <script>
-var lat = null, lng = null, timer = null, reqId = null, stars = 0;
+var lat = null, lng = null, timer = null, reqId = null, stars = 0, people = 1;
 var $ = function (id) { return document.getElementById(id); };
 
 // every call goes through here: if the login has ended we go to the login page
@@ -73,13 +96,24 @@ function show(view) {
   $('waitView').classList.toggle('hidden', view !== 'wait');
 }
 
+// ---- number of people ----
+function setPeople(n) {
+  people = Math.max(1, Math.min(15, n));
+  $('peopleOut').textContent = people;
+  $('people').value = people;
+  $('unit').textContent = people === 1 ? 'person' : 'people';
+}
+$('minus').onclick = function () { setPeople(people - 1); };
+$('plus').onclick = function () { setPeople(people + 1); };
+
+// ---- location ----
 $('locBtn').onclick = function () {
   $('locMsg').textContent = 'Finding you...';
   if (!navigator.geolocation) { $('locMsg').textContent = 'This phone cannot share its location. Type where you are below.'; return; }
   navigator.geolocation.getCurrentPosition(function (pos) {
     lat = pos.coords.latitude; lng = pos.coords.longitude;
-    $('locMsg').textContent = 'Location found (accurate to about ' + Math.round(pos.coords.accuracy) + ' m).';
-    $('locMsg').className = 'note ok';
+    $('locBtn').classList.add('found'); $('locBtn').textContent = 'Location found';
+    $('locMsg').textContent = 'Accurate to about ' + Math.round(pos.coords.accuracy) + ' m.';
   }, function () {
     $('locMsg').textContent = 'Could not get your location. Allow location access, or type where you are below.';
   }, { enableHighAccuracy: true, timeout: 20000 });
@@ -96,9 +130,21 @@ $('sendBtn').onclick = function () {
     .catch(function (e) { if (e.message !== 'auth') $('err').textContent = 'No connection. Try again when you have signal.'; });
 };
 
+// ---- trip progress: the little bus drives along as the status changes ----
+function setProgress(s) {
+  var idx = { waiting: 0, coming: 1, picked_up: 2 }[s];
+  $('track').classList.toggle('hidden', idx === undefined);
+  if (idx === undefined) return;
+  Array.prototype.forEach.call($('steps').children, function (li, i) {
+    li.className = s === 'picked_up' ? 'done' : (i < idx ? 'done' : (i === idx ? 'now' : ''));
+  });
+  $('bus').style.left = ['16.66%', '50%', '83.33%'][idx];
+}
+
 function watch(id) {
   reqId = id;
   show('wait');
+  setProgress('waiting');
   $('cancelBtn').classList.remove('hidden');
   $('keepOpen').classList.remove('hidden');
   $('newBtn').classList.add('hidden');
@@ -109,17 +155,18 @@ function watch(id) {
       if (d.error) { s = 'expired'; }
       if (s === 'waiting') {
         msg = d.ahead === 0 ? 'You are first in line. Drivers can see you now.'
-                            : d.ahead + ' request(s) ahead of you. Drivers can see you now.';
+          : (d.ahead === 1 ? '1 request is ahead of you.' : d.ahead + ' requests are ahead of you.') + ' Drivers can see you now.';
       } else if (s === 'coming') {
         msg = d.driverName + ' is on the way to fetch you.' + (d.eta ? ' About ' + d.eta + ' min when they set off.' : '');
         $('callDriver').href = 'tel:' + (d.driverPhone || '').replace(/[^0-9+]/g, '');
-        document.title = 'Driver on the way! | Rural Taxi';
+        document.title = 'Driver on the way! | Midrand Taxi Association';
       } else if (s === 'picked_up') { msg = 'Your driver has marked you as picked up. Safe travels.'; }
       else if (s === 'cancelled') { msg = 'Request cancelled.'; }
-      else { msg = 'Request expired. Please send a new one.'; }
+      else { msg = 'This request expired. Please send a new one.'; }
       $('state').textContent = msg;
+      setProgress(s);
       $('callDriver').classList.toggle('hidden', s !== 'coming' || !d.driverPhone);
-      if (s !== 'coming') document.title = 'Rural Taxi: request a taxi';
+      if (s !== 'coming') document.title = 'Request a taxi | Midrand Taxi Association';
       if (s !== 'waiting' && s !== 'coming') {
         clearInterval(timer);
         $('cancelBtn').classList.add('hidden'); $('keepOpen').classList.add('hidden');
@@ -178,7 +225,7 @@ $('cancelBtn').onclick = function () {
   api('/api/cancel?id=' + reqId, { method: 'POST' }).catch(function () {});
   $('state').textContent = 'Request cancelled.';
   clearInterval(timer);
-  $('callDriver').classList.add('hidden');
+  $('track').classList.add('hidden'); $('callDriver').classList.add('hidden');
   $('cancelBtn').classList.add('hidden'); $('newBtn').classList.remove('hidden');
 };
 
@@ -190,7 +237,7 @@ $('logoutBtn').onclick = function () {
 
 // start: who is logged in, and do they have a request open (or a trip to review)?
 api('/api/me').then(function (d) {
-  $('who').textContent = 'Hello, ' + d.name + '. Request a taxi.';
+  $('who').textContent = 'Hello, ' + d.name.split(' ')[0];
   return api('/api/mine');
 }).then(function (d) {
   if (d.id) watch(d.id); else show('form');
