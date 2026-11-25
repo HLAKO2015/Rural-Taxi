@@ -3,17 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rural Taxi: log in</title>
+<title>Log in | Midrand Taxi Association</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <h1>Rural Taxi</h1>
-  <p>Log in</p>
-</header>
+<div class="stripe" aria-hidden="true"></div>
 <main>
-  <form id="f">
-    <label for="phone">Phone number</label>
+  <div class="hero">
+    <img src="/logo.svg" alt="Midrand Taxi Association" width="112" height="112">
+    <h1>Midrand Taxi Association</h1>
+    <p>Log in to request a taxi or see who is waiting.</p>
+  </div>
+
+  <form id="f" class="panel">
+    <label for="phone" style="margin-top:0">Phone number</label>
     <input id="phone" type="tel" inputmode="tel" autocomplete="username" maxlength="20" required>
 
     <label for="pw">Password</label>
@@ -22,8 +25,8 @@
     <button class="full" type="submit">Log in</button>
     <p id="err" class="error" role="alert"></p>
   </form>
-  <p class="note">Drivers and the Taxi Association admin: log in here with the details you were given.</p>
   <p class="switch">New commuter? <a href="/register">Create an account</a></p>
+  <p class="note" style="text-align:center">Drivers and admin: log in here with the details the Taxi Association gave you.</p>
 </main>
 
 <script src="site.js"></script>
