@@ -3,27 +3,31 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rural Taxi: driver</title>
+<title>Waiting passengers | Midrand Taxi Association</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <h1>Rural Taxi: driver</h1>
-  <p>People waiting for a taxi right now.</p>
+<header class="appbar">
+  <a class="brand" href="/driver">
+    <img src="/logo.svg" alt="" width="44" height="44">
+    <span class="brand-text"><strong>Midrand Taxi Association</strong><span id="whoDriver">Driver</span></span>
+  </a>
+  <button id="logoutBtn" class="ghost" type="button">Log out</button>
 </header>
-<main>
-  <p class="who"><span id="whoDriver"></span><button id="logoutBtn" class="link" type="button">Log out</button></p>
 
-  <section id="listView">
-    <div class="totals">
-      <div><strong id="peopleCount">0</strong>people waiting</div>
-      <div><strong id="reqCount">0</strong>requests</div>
-      <div><strong id="comingCount">0</strong>on the way</div>
-    </div>
-    <label class="check"><input id="soundOn" type="checkbox" checked><span>Sound and vibration when a new passenger appears</span></label>
-    <p id="gps" class="note"></p>
-    <div id="list"></div>
-  </section>
+<main>
+  <h1>Waiting passengers</h1>
+  <p class="lede">The nearest people are listed first.</p>
+
+  <div class="stats">
+    <div class="stat big"><strong id="peopleCount">0</strong><span>people waiting</span></div>
+    <div class="stat"><strong id="reqCount">0</strong><span>requests</span></div>
+    <div class="stat"><strong id="comingCount">0</strong><span>on the way</span></div>
+  </div>
+
+  <label class="check"><input id="soundOn" type="checkbox" checked><span>Sound and vibration when a new passenger appears</span></label>
+  <p id="gps" class="note"></p>
+  <div id="list"></div>
   <p id="err" class="error" role="alert"></p>
 </main>
 
@@ -49,7 +53,7 @@ function start() {
     return r.json();
   }).then(function (d) {
     if (!d) return;
-    $('whoDriver').textContent = 'Logged in as ' + d.name;
+    $('whoDriver').textContent = 'Driver: ' + d.name;
     load(); timer = setInterval(load, 10000);
   }).catch(function () { $('err').textContent = 'No connection.'; });
 }
@@ -74,7 +78,7 @@ function load() {
       $('peopleCount').textContent = x.d.peopleCount;
       $('reqCount').textContent = x.d.requestCount;
       $('comingCount').textContent = x.d.comingCount;
-      $('gps').textContent = pos ? 'Waiting passengers are sorted by distance from you. Times are estimates for rural roads.'
+      $('gps').textContent = pos ? 'Times are estimates for rural roads.'
                                  : 'Your location is off, so distances are not shown. Allow location access to see them.';
       render(x.d);
       alertNew(x.d);
@@ -104,12 +108,18 @@ function render(d) {
   d.requests.forEach(function (r) {
     var coming = r.status === 'coming';
     var c = el('div', 'card' + (coming ? ' taken' : ''));
-    c.appendChild(el('h3', '', r.name + ': ' + r.people + (r.people === 1 ? ' person' : ' people')));
+    c.appendChild(el('h3', '', r.name + ' is waiting with ' + (r.people === 1 ? 'no one else' : (r.people - 1) + (r.people === 2 ? ' other person' : ' others'))));
     if (coming) c.appendChild(el('div', 'badge', r.mine ? 'You are on your way to them' : 'Driver ' + r.driverName + ' is on the way'));
-    if (r.km !== undefined) c.appendChild(el('div', 'eta', r.km + ' km away, about ' + r.minutes + ' min'));
-    if (r.place) c.appendChild(el('div', '', 'Location: ' + r.place));
-    if (r.hasGps === false) c.appendChild(el('div', 'note', 'No GPS from this passenger. Call to confirm where they are.'));
-    c.appendChild(el('div', 'note', 'Waiting ' + r.waitedMin + ' min' + (r.dest ? ' | Going to: ' + r.dest : '')));
+
+    var pills = el('div', 'pills');
+    if (r.km !== undefined) { pills.appendChild(el('span', 'pill', r.km + ' km away')); pills.appendChild(el('span', 'pill', 'about ' + r.minutes + ' min')); }
+    pills.appendChild(el('span', 'pill quiet', r.people + (r.people === 1 ? ' person' : ' people')));
+    pills.appendChild(el('span', 'pill quiet', 'waiting ' + r.waitedMin + ' min'));
+    c.appendChild(pills);
+
+    if (r.dest) c.appendChild(el('p', 'note', 'Going to ' + r.dest));
+    if (r.place) c.appendChild(el('p', 'note', 'Says they are at: ' + r.place));
+    if (r.hasGps === false) c.appendChild(el('p', 'note', 'No GPS from this passenger. Call to confirm where they are.'));
 
     var row = el('div', 'row');
     if (!coming || r.mine) {
@@ -121,7 +131,7 @@ function render(d) {
       }
       if (r.phone) { var call = el('a', 'btn plain', 'Call'); call.href = 'tel:' + r.phone.replace(/[^0-9+]/g, ''); row.appendChild(call); }
     }
-    if (!coming) row.appendChild(button("I'm on my way", 'go', function () { act('/api/coming', r.id, true); }));
+    if (!coming) row.appendChild(button("I'm on my way", 'go wide', function () { act('/api/coming', r.id, true); }));
     if (coming && r.mine) {
       row.appendChild(button('Picked up', 'go', function () { act('/api/pickup', r.id); }));
       row.appendChild(button("Can't make it", 'danger', function () { act('/api/release', r.id); }));
@@ -146,7 +156,7 @@ function beep() {
 }
 function alertNew(d) {
   var ids = d.requests.filter(function (r) { return r.status === 'waiting'; }).map(function (r) { return r.id; });
-  document.title = (ids.length ? '(' + ids.length + ') ' : '') + 'Rural Taxi: driver';
+  document.title = (ids.length ? '(' + ids.length + ') ' : '') + 'Waiting passengers | Midrand Taxi Association';
   var fresh = seen !== null && ids.some(function (id) { return seen.indexOf(id) < 0; });
   seen = ids;
   if (fresh && $('soundOn').checked) { beep(); if (navigator.vibrate) navigator.vibrate([200, 100, 200]); }
