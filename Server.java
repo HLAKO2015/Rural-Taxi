@@ -898,13 +898,17 @@ public class Server {
         String n = f.getFileName().toString();
         String type = n.endsWith(".html") ? "text/html; charset=utf-8"
                     : n.endsWith(".css") ? "text/css; charset=utf-8"
-                    : n.endsWith(".js") ? "text/javascript; charset=utf-8" : "application/octet-stream";
+                    : n.endsWith(".js") ? "text/javascript; charset=utf-8"
+                    : n.endsWith(".svg") ? "image/svg+xml"
+                    : n.endsWith(".png") ? "image/png"
+                    : n.endsWith(".webmanifest") ? "application/manifest+json" : "application/octet-stream";
+        if (n.endsWith(".svg") || n.endsWith(".png")) ex.getResponseHeaders().set("Cache-Control", "public, max-age=86400");
         send(ex, 200, type, Files.readAllBytes(f));
     }
 
     static void send(HttpExchange ex, int code, String type, byte[] body) throws IOException {
         ex.getResponseHeaders().set("Content-Type", type);
-        ex.getResponseHeaders().set("Cache-Control", "no-store");
+        if (!ex.getResponseHeaders().containsKey("Cache-Control")) ex.getResponseHeaders().set("Cache-Control", "no-store");
         ex.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
         ex.sendResponseHeaders(code, body.length);
         ex.getResponseBody().write(body);
