@@ -3,22 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rural Taxi: create account</title>
+<title>Create account | Midrand Taxi Association</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <h1>Rural Taxi</h1>
-  <p>Create an account to request taxis.</p>
-</header>
+<div class="stripe" aria-hidden="true"></div>
 <main>
-  <form id="f">
-    <label for="name">Your name</label>
+  <div class="hero">
+    <img src="/logo.svg" alt="Midrand Taxi Association" width="112" height="112">
+    <h1>Create your account</h1>
+    <p>One minute, then you can ask for a taxi from anywhere.</p>
+  </div>
+
+  <form id="f" class="panel">
+    <label for="name" style="margin-top:0">Your name</label>
     <input id="name" autocomplete="name" maxlength="60" required>
 
     <label for="phone">Phone number</label>
     <input id="phone" type="tel" inputmode="tel" autocomplete="username" maxlength="20" required>
-    <p class="note">You will use this number to log in. Drivers can call it when they come for you.</p>
+    <p class="note">You log in with this number. Drivers call it when they come for you.</p>
 
     <label for="pw">Password (at least 8 characters)</label>
     <input id="pw" type="password" autocomplete="new-password" minlength="8" maxlength="100" required>
