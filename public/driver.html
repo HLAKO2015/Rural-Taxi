@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Waiting passengers | Midrand Taxi Association</title>
+<title>Waiting passengers | Bochum Taxi Association</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="appbar">
   <a class="brand" href="/driver">
     <img src="/logo.svg" alt="" width="44" height="44">
-    <span class="brand-text"><strong>Midrand Taxi Association</strong><span id="whoDriver">Driver</span></span>
+    <span class="brand-text"><strong>Bochum Taxi Association</strong><span id="whoDriver">Driver</span></span>
   </a>
   <button id="logoutBtn" class="ghost" type="button">Log out</button>
 </header>
@@ -156,7 +156,7 @@ function beep() {
 }
 function alertNew(d) {
   var ids = d.requests.filter(function (r) { return r.status === 'waiting'; }).map(function (r) { return r.id; });
-  document.title = (ids.length ? '(' + ids.length + ') ' : '') + 'Waiting passengers | Midrand Taxi Association';
+  document.title = (ids.length ? '(' + ids.length + ') ' : '') + 'Waiting passengers | Bochum Taxi Association';
   var fresh = seen !== null && ids.some(function (id) { return seen.indexOf(id) < 0; });
   seen = ids;
   if (fresh && $('soundOn').checked) { beep(); if (navigator.vibrate) navigator.vibrate([200, 100, 200]); }
