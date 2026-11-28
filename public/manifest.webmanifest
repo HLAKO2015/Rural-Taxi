@@ -1,6 +1,6 @@
 {
-  "name": "Midrand Taxi Association",
-  "short_name": "Midrand Taxi",
+  "name": "Bochum Taxi Association",
+  "short_name": "Bochum Taxi",
   "description": "Request a taxi and see when your driver is on the way.",
   "start_url": "/",
   "display": "standalone",
